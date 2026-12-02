@@ -71,16 +71,21 @@ hardware_design/
 | `build.tcl` | 非工程模式：综合→实现→bit | 上板前 |
 | `build.sh` / `.bat` | 上面两个的封装，一键 | 日常构建、烧录 |
 | `program.tcl` | 烧录 bit 到开发板 | 上板 |
-| `sim.sh` | 批处理仿真，只输出 PASS/FAIL | 改完 RTL 后快速回归 |
+| `sim.sh` | 批处理仿真，输出 PASS/FAIL；加 `wave` 额外生成波形数据库 | 改完 RTL 后回归 / 需要看波形 |
 
 **设计参数**（第一个位置参数，省略时为 `pipeline`）：
 
 ```bash
 ./scripts/sim.sh single              # 仿真单周期基线
+./scripts/sim.sh wave                # 流水线仿真 + 波形 out/sim/pipeline/wave.wdb
 ./scripts/build.sh                   # 构建流水线（默认）
 ./scripts/build.sh single program    # 构建单周期并烧录
 vivado -mode batch -source scripts/create_project.tcl -tclargs single
 ```
+
+默认程序随设计选择：`single` 用 `tests/hex/test_all.hex`，`pipeline` 用
+`tests/hex/test_pipe_basic.hex`（`tb_pipeline` 逐笔比对后者的 30 笔写序列）。
+第二个位置参数可显式指定 hex 覆盖默认值。
 
 设计到目录的映射表在 `create_project.tcl` 与 `build.tcl` 各一份，`sim.sh` 用 `case` 同构描述。
 **增删目录或改顶层名必须三处同改**。
@@ -105,7 +110,10 @@ vim rtl/alu.v
 # 2. 先批处理仿真确认 PASS（比开 GUI 快得多）
 ./scripts/sim.sh
 
-# 3. 要看波形再开 GUI
+# 3. 要看波形
+./scripts/sim.sh wave                # 批处理产出 out/sim/pipeline/wave.wdb + wave.wcfg
+cd out/sim/pipeline && xsim -gui wave.wdb -view wave.wcfg
+#    或开 GUI 工程交互调试：
 vivado cpu_pipeline/cpu_pipeline.xpr
 #    Flow Navigator → Simulation → Run Simulation → Run Behavioral Simulation
 
