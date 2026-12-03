@@ -597,3 +597,18 @@ stall     = load_use | mdu_stall
 
 **纯停顿版正确性**：`sim/tb_pipeline_all_nofwd.v` 跑 `test_all` 全指令 PASS，
 与转发版输出一致（LED 全亮 + 数码管 88888888）。
+
+### 8.9 外设 MMIO 读写验证（2026-12-03 完成）
+
+此前所有测试只写外设，`mmio_rdata` 恒接 0，MMIO **读路径**从未验证。
+本轮补齐：
+
+- `tests/asm/test_pipe_mmio.s`（53 条）：读拨码开关→LED、读按键→数码管段选、
+  读-改-写（读回值经 `andi` 再写出）、MMIO 读不污染 DMEM、4 笔 PASS 序列、自跳停机；
+- `sim/tb_pipeline_mmio.v`：按板级 `mmio_rdata` 译码逻辑组合驱动输入
+  （`0xD0000010` 返回 `0x0000ABCD`，`0xD0000014` 返回 `0x0000001F`），
+  逐笔比对 8 笔 MMIO 写。
+
+结果：8 笔全部命中（`0xABCD` → LED、`0x1F` → 段选、`0xCD` → LED、
+DMEM 读回 `0x12345678`），PASS。证明 `dmem.v` 的 MMIO 读旁路
+（`rd_mmio` 屏蔽 BRAM 同步读 + 组合取 `mmio_rdata`）端到端正确。

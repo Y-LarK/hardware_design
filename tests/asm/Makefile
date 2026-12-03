@@ -56,6 +56,12 @@ MDU_ELF := test_pipe_mdu.elf
 MDU_BIN := test_pipe_mdu.bin
 MDU_HEX := ../hex/test_pipe_mdu.hex
 
+# ---- 流水线 MMIO 读写双向专项（读拨码/按键 + 读-改-写 + DMEM 不污染），同样独立 ----
+MMIO_SRC := test_pipe_mmio.s
+MMIO_ELF := test_pipe_mmio.elf
+MMIO_BIN := test_pipe_mmio.bin
+MMIO_HEX := ../hex/test_pipe_mmio.hex
+
 # 设计 -> 延时轮数
 ifeq ($(DESIGN),single)
 DELAY_COUNT := 31250
@@ -72,7 +78,7 @@ ASFLAGS := --defsym DELAY_COUNT=$(DELAY_COUNT)
 # 用 stamp 文件把 DESIGN 纳入依赖，改设计必然触发重编。
 STAMP := .design-stamp
 
-.PHONY: all disasm hexdump clean test_pipe_basic test_pipe_hazard test_pipe_branch test_pipe_mdu
+.PHONY: all disasm hexdump clean test_pipe_basic test_pipe_hazard test_pipe_branch test_pipe_mdu test_pipe_mmio
 
 all: $(HEX)
 
@@ -148,6 +154,19 @@ $(MDU_HEX): $(MDU_BIN)
 	od -An -tx4 -v -w4 $< | tr -d ' ' > $@
 	@echo "生成 $@ ：$$(wc -l < $@) 条指令"
 
+# 流水线 MMIO 读写专项：只汇编，不注入 DELAY_COUNT（程序无软件延时循环）
+test_pipe_mmio: $(MMIO_HEX)
+
+$(MMIO_ELF): $(MMIO_SRC)
+	$(AS) -o $@ $<
+
+$(MMIO_BIN): $(MMIO_ELF)
+	$(OBJCOPY) -O binary $< $@
+
+$(MMIO_HEX): $(MMIO_BIN)
+	od -An -tx4 -v -w4 $< | tr -d ' ' > $@
+	@echo "生成 $@ ：$$(wc -l < $@) 条指令"
+
 hexdump: $(HEX)
 	cat $(HEX)
 
@@ -157,3 +176,4 @@ clean:
 	rm -f $(HAZ_ELF) $(HAZ_BIN)
 	rm -f $(BR_ELF) $(BR_BIN)
 	rm -f $(MDU_ELF) $(MDU_BIN)
+	rm -f $(MMIO_ELF) $(MMIO_BIN)
