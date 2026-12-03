@@ -533,3 +533,40 @@ stall     = load_use | mdu_stall
 6. **测试程序的停机**：`test_pipe_mdu` 已加自跳停机；`sim/tb_pipeline_all.v`
    （全指令回归）用缩短的 `DELAY_COUNT` 验证。后续宜统一给所有测试加停机
    （ERRORS.md E29）。
+
+### 8.7 性能计数器与基线数据（2026-12-03 完成）
+
+**`rtl/perf_counter.v`**（8 个 32 位计数器，自然回绕）：
+
+| 计数器 | 口径 |
+| --- | --- |
+| `cycles` | 复位释放后的总周期数 |
+| `instrs` | 已提交指令数（`memwb_valid`，bubble 不计） |
+| `c_stall_load` | load-use 停顿拍 |
+| `c_stall_store` | store→load 停顿拍 |
+| `c_stall_mdu` | MDU 阻塞拍（含发起拍，比 `mdu_busy` 多 1 拍/次） |
+| `c_branch` | EX 级判定的分支/跳转条数 |
+| `c_mispred` | 重定向次数（静态预测「不跳转」被推翻） |
+| `c_mdu_busy` | MDU 实际运算拍 |
+
+`cpu_top` 末尾新增 8 个 `perf_*` 观测输出，不影响行为，已有 tb 可不接。
+
+**测量方法**（`sim/tb_perf.v`）：程序最后一笔 MMIO 写后静默 60 拍判定结束，
+取该笔写后第 2 拍的计数器快照（第 2 拍是为了让最后一条 `st.w` 完成提交）。
+静默阈值 60 拍依据实测的相邻写最大间隔（MDU 39 拍）留余量。
+
+**三份程序基线**（2026-12-03，Vivado Simulator 2023.2）：
+
+| 程序 | 负载特征 | cycles | instrs | CPI | 停顿构成 |
+| --- | --- | --- | --- | --- | --- |
+| `test_pipe_hazard` | RAW 密集 | 51 | 43 | **1.18** | load-use 3 + store→load 1 |
+| `test_pipe_branch` | 分支密集 | 120 | 83 | **1.44** | 16 次重定向 × 2 拍 |
+| `test_pipe_mdu` | 乘除密集 | 525 | 84 | **6.25** | MDU 阻塞 436 拍（占 83%） |
+
+**结论**：
+- 两级转发已把 RAW 停顿压到接近下限（CPI 1.18）；
+- 分支冲刷是第二大开销（静态预测不跳转，每次跳转 2 拍）；
+- **阻塞式 MDU 是当前最大瓶颈**（乘除密集程序 CPI 6.25），
+  DESIGN §5.2 的「非阻塞 MDU / 除法提前结束」收益空间最大。
+
+这些数据是后续优化的对照基线。

@@ -22,6 +22,14 @@
 //   pc 与 imem 输出寄存器同沿更新；IF/ID 只再寄存一拍 PC，不寄存 instr。
 //   dmem 的同步读地址取 EX 级 ALU 结果，与 EX/MEM 捕获地址同沿，
 //   因此 MEM 级期间 mem_word 与 EX/MEM.addr 对齐，MEM/WB 在 MEM 末捕获。
+//
+// 性能计数器（DESIGN.md §5.1）：
+//   文件末尾例化 perf_counter，把总周期、已提交指令数、各类停顿、分支与
+//   MDU 占用暴露到端口列表末尾的 perf_* 观测端口。这些端口**纯观测**：
+//   没有反馈进 CPU 数据通路，不影响指令执行与流水线控制；上板顶层可把它们
+//   接到数码管/LED 做成可读的 CPI 显示（当前 cpu_pipeline_board 未接，悬空）。
+//   新增端口全部位于端口列表末尾，已有 testbench 按名字连接、省略这些输出
+//   仍然合法，无需改动。
 // ============================================================================
 module cpu_top (
     input  wire        clk,
@@ -36,7 +44,17 @@ module cpu_top (
     output wire [31:0] mmio_addr,
     output wire [31:0] mmio_wdata,
     output wire [2:0]  mmio_sel,
-    input  wire [31:0] mmio_rdata
+    input  wire [31:0] mmio_rdata,
+    // ---- 性能计数器观测端口（DESIGN §5.1；纯观测，不影响 CPU 行为） ----
+    // 放在端口列表末尾：已有 testbench 按名字连接且省略这些输出，仍然合法。
+    output wire [31:0] perf_cycles,       // 复位释放后的总周期数
+    output wire [31:0] perf_instrs,       // 已提交（WB 有效）指令数
+    output wire [31:0] perf_stall_load,   // load-use 停顿时拍数
+    output wire [31:0] perf_stall_store,  // store→load 停顿时拍数
+    output wire [31:0] perf_stall_mdu,    // MDU 阻塞停顿时拍数
+    output wire [31:0] perf_branch,       // EX 级判定为分支/跳转的指令数
+    output wire [31:0] perf_mispred,      // 分支/跳转重定向（预测错误）次数
+    output wire [31:0] perf_mdu_busy      // MDU busy 拍数
 );
 
     // ================= 内部连线 =================
@@ -535,5 +553,41 @@ module cpu_top (
     assign reg_we = wb_we;
     assign reg_wa = memwb_dest;
     assign reg_wd = wb_data;
+
+    // ================= 性能计数器（DESIGN §5.1） =================
+    // 计数口径说明：
+    //   commit         = memwb_valid：进入 WB 级的有效指令。bubble/NOP 的
+    //                    valid=0 不计数；程序里 ADDI.W $r0,$r0,0 形式的填充
+    //                    是真实指令，按架构语义计入已提交指令数。
+    //   stall_load     = load_use  （ID 级检测的 load-use 停顿）
+    //   stall_store    = store_use （store→load 同拍冲突停顿）
+    //   stall_mdu      = mdu_stall （乘除发起拍与 busy 拍；DONE 拍已释放，
+    //                    与 mdu_busy 的统计口径略有差异，二者都保留）
+    //   branch_exec    = EX 级有效且 branch_op/jump_op 非 0，表示该拍确实
+    //                    判定了一条分支/跳转（不要求条件成立）。
+    //   branch_mispred = flush_br：静态预测「不跳转」被推翻而冲刷流水线。
+    //                    flush_br 蕴含 branch_now/jump_now，故同一拍 branch_exec
+    //                    必为 1，恒有 c_mispred <= c_branch。
+    //   mdu_busy       = MDU 内部迭代中（DONE 拍已拉低）。
+    // 这些信号只作为计数器输入，不回馈数据通路，因此不影响 CPU 行为。
+    perf_counter u_perf_counter (
+        .clk(clk),
+        .rst_n(rst_n),
+        .commit(memwb_valid),
+        .stall_load(load_use),
+        .stall_store(store_use),
+        .stall_mdu(mdu_stall),
+        .branch_exec(idex_valid && ((idex_branch_op != 3'd0) || (idex_jump_op != 2'd0))),
+        .branch_mispred(flush_br),
+        .mdu_busy(mdu_busy),
+        .cycles(perf_cycles),
+        .instrs(perf_instrs),
+        .c_stall_load(perf_stall_load),
+        .c_stall_store(perf_stall_store),
+        .c_stall_mdu(perf_stall_mdu),
+        .c_branch(perf_branch),
+        .c_mispred(perf_mispred),
+        .c_mdu_busy(perf_mdu_busy)
+    );
 
 endmodule
