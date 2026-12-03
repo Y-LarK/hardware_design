@@ -1,0 +1,88 @@
+<mxfile host="app.diagrams.net">
+  <diagram id="d1" name="第 1 页">
+    <mxGraphModel dx="1200" dy="800" grid="1" gridSize="10" guides="1" tooltips="1" connect="1" arrows="1" fold="1" page="1" pageScale="1" pageWidth="1300" pageHeight="900" math="0" shadow="0">
+      <root>
+        <mxCell id="0"/>
+        <mxCell id="1" parent="0"/>
+
+        <!-- ==================== 状态 ==================== -->
+        <mxCell id="state_idle" value="IDLE&#10;空闲：等待 start" style="rounded=1;whiteSpace=wrap;html=1;fillColor=#dae8fc;strokeColor=#6c8ebf;fontStyle=1;" vertex="1" parent="1">
+          <mxGeometry x="70" y="300" width="180" height="80" as="geometry"/>
+        </mxCell>
+        <mxCell id="state_mul" value="MUL&#10;寄存 64 位积的高/低 32 位" style="rounded=1;whiteSpace=wrap;html=1;fillColor=#ffe6cc;strokeColor=#d79b00;fontStyle=1;" vertex="1" parent="1">
+          <mxGeometry x="330" y="100" width="180" height="80" as="geometry"/>
+        </mxCell>
+        <mxCell id="state_setup" value="SETUP&#10;装填 |a|、|b|，清零 rem/quot" style="rounded=1;whiteSpace=wrap;html=1;fillColor=#d5e8d4;strokeColor=#82b366;fontStyle=1;" vertex="1" parent="1">
+          <mxGeometry x="330" y="520" width="180" height="80" as="geometry"/>
+        </mxCell>
+        <mxCell id="state_iter" value="ITER&#10;每拍 1 位商，cnt 递减" style="rounded=1;whiteSpace=wrap;html=1;fillColor=#d5e8d4;strokeColor=#82b366;fontStyle=1;" vertex="1" parent="1">
+          <mxGeometry x="600" y="520" width="180" height="80" as="geometry"/>
+        </mxCell>
+        <mxCell id="state_fix" value="FIX&#10;符号修正，选商/余数" style="rounded=1;whiteSpace=wrap;html=1;fillColor=#d5e8d4;strokeColor=#82b366;fontStyle=1;" vertex="1" parent="1">
+          <mxGeometry x="870" y="520" width="180" height="80" as="geometry"/>
+        </mxCell>
+        <mxCell id="state_done" value="DONE&#10;done=1，result 有效" style="rounded=1;whiteSpace=wrap;html=1;fillColor=#dae8fc;strokeColor=#6c8ebf;fontStyle=1;" vertex="1" parent="1">
+          <mxGeometry x="870" y="100" width="180" height="80" as="geometry"/>
+        </mxCell>
+
+        <!-- ==================== 转移边 ==================== -->
+        <mxCell id="e_idle_mul" value="start &amp;&amp; (op==MUL/MULH)" style="edgeStyle=orthogonalEdgeStyle;rounded=0;html=1;endArrow=block;endFill=1;exitX=0.5;exitY=0;exitDx=0;exitDy=0;entryX=0;entryY=0.5;entryDx=0;entryDy=0;labelBackgroundColor=#FFFFFF;" edge="1" source="state_idle" target="state_mul" parent="1">
+          <mxGeometry relative="1" as="geometry">
+            <Array as="points">
+              <mxPoint x="160" y="140"/>
+            </Array>
+          </mxGeometry>
+        </mxCell>
+        <mxCell id="e_idle_setup" value="start &amp;&amp; (op==DIV/MOD)" style="edgeStyle=orthogonalEdgeStyle;rounded=0;html=1;endArrow=block;endFill=1;exitX=0.5;exitY=1;exitDx=0;exitDy=0;entryX=0;entryY=0.5;entryDx=0;entryDy=0;labelBackgroundColor=#FFFFFF;" edge="1" source="state_idle" target="state_setup" parent="1">
+          <mxGeometry relative="1" as="geometry">
+            <Array as="points">
+              <mxPoint x="160" y="560"/>
+            </Array>
+          </mxGeometry>
+        </mxCell>
+        <mxCell id="e_mul_done" value="1 拍（组合乘法）" style="edgeStyle=orthogonalEdgeStyle;rounded=0;html=1;endArrow=block;endFill=1;exitX=1;exitY=0.5;exitDx=0;exitDy=0;entryX=0;entryY=0.5;entryDx=0;entryDy=0;labelBackgroundColor=#FFFFFF;" edge="1" source="state_mul" target="state_done" parent="1">
+          <mxGeometry relative="1" as="geometry"/>
+        </mxCell>
+        <mxCell id="e_setup_iter" value="装填操作数&#10;cnt ← 32" style="edgeStyle=orthogonalEdgeStyle;rounded=0;html=1;endArrow=block;endFill=1;exitX=1;exitY=0.5;exitDx=0;exitDy=0;entryX=0;entryY=0.5;entryDx=0;entryDy=0;labelBackgroundColor=#FFFFFF;" edge="1" source="state_setup" target="state_iter" parent="1">
+          <mxGeometry relative="1" as="geometry"/>
+        </mxCell>
+        <mxCell id="e_iter_iter" value="cnt != 1&#10;（继续迭代）" style="edgeStyle=orthogonalEdgeStyle;rounded=0;html=1;endArrow=block;endFill=1;exitX=0.15;exitY=0;exitDx=0;exitDy=0;entryX=0.85;entryY=0;entryDx=0;entryDy=0;labelBackgroundColor=#FFFFFF;" edge="1" source="state_iter" target="state_iter" parent="1">
+          <mxGeometry relative="1" as="geometry">
+            <Array as="points">
+              <mxPoint x="627" y="470"/>
+              <mxPoint x="753" y="470"/>
+            </Array>
+          </mxGeometry>
+        </mxCell>
+        <mxCell id="e_iter_fix" value="cnt == 1&#10;（32 次迭代结束）" style="edgeStyle=orthogonalEdgeStyle;rounded=0;html=1;endArrow=block;endFill=1;exitX=1;exitY=0.5;exitDx=0;exitDy=0;entryX=0;entryY=0.5;entryDx=0;entryDy=0;labelBackgroundColor=#FFFFFF;" edge="1" source="state_iter" target="state_fix" parent="1">
+          <mxGeometry relative="1" as="geometry"/>
+        </mxCell>
+        <mxCell id="e_fix_done" value="符号修正" style="edgeStyle=orthogonalEdgeStyle;rounded=0;html=1;endArrow=block;endFill=1;exitX=0.5;exitY=0;exitDx=0;exitDy=0;entryX=0.5;entryY=1;entryDx=0;entryDy=0;labelBackgroundColor=#FFFFFF;" edge="1" source="state_fix" target="state_done" parent="1">
+          <mxGeometry relative="1" as="geometry"/>
+        </mxCell>
+        <mxCell id="e_done_idle" value="done 脉冲后" style="edgeStyle=orthogonalEdgeStyle;rounded=0;html=1;endArrow=block;endFill=1;exitX=1;exitY=0.5;exitDx=0;exitDy=0;entryX=1;entryY=0.5;entryDx=0;entryDy=0;labelBackgroundColor=#FFFFFF;" edge="1" source="state_done" target="state_idle" parent="1">
+          <mxGeometry relative="1" as="geometry">
+            <Array as="points">
+              <mxPoint x="1090" y="140"/>
+              <mxPoint x="1090" y="340"/>
+            </Array>
+          </mxGeometry>
+        </mxCell>
+
+        <!-- ==================== 注释 ==================== -->
+        <mxCell id="note_hs" value="busy = (state != IDLE) &amp;&amp; (state != DONE)&#10;done = (state == DONE)&#10;（二者均为组合输出）" style="shape=note;whiteSpace=wrap;html=1;fillColor=#fff2cc;strokeColor=#d6b656;align=left;verticalAlign=top;size=14;fontSize=11;" vertex="1" parent="1">
+          <mxGeometry x="70" y="640" width="310" height="90" as="geometry"/>
+        </mxCell>
+        <mxCell id="note_timing" value="乘法 2 拍&#10;除法 35 拍" style="shape=note;whiteSpace=wrap;html=1;fillColor=#fff2cc;strokeColor=#d6b656;align=center;verticalAlign=middle;size=14;fontSize=13;fontStyle=1;" vertex="1" parent="1">
+          <mxGeometry x="400" y="650" width="230" height="60" as="geometry"/>
+        </mxCell>
+        <mxCell id="note_impl" value="ITER：基 2 恢复余数法，rem 33 位，每拍 1 位商；start 仅在 IDLE 被接受。" style="shape=note;whiteSpace=wrap;html=1;fillColor=#fff2cc;strokeColor=#d6b656;align=left;verticalAlign=top;size=14;fontSize=11;" vertex="1" parent="1">
+          <mxGeometry x="660" y="640" width="450" height="80" as="geometry"/>
+        </mxCell>
+        <mxCell id="title_mdu" value="MDU 状态机（rtl/mdu.v）" style="text;html=1;align=left;verticalAlign=middle;fontSize=16;fontStyle=1;" vertex="1" parent="1">
+          <mxGeometry x="70" y="20" width="320" height="30" as="geometry"/>
+        </mxCell>
+      </root>
+    </mxGraphModel>
+  </diagram>
+</mxfile>

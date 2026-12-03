@@ -1,0 +1,157 @@
+<mxfile host="app.diagrams.net">
+  <diagram id="d1" name="第 1 页">
+    <mxGraphModel dx="1200" dy="800" grid="1" gridSize="10" guides="1" tooltips="1" connect="1" arrows="1" fold="1" page="1" pageScale="1" pageWidth="1500" pageHeight="900" math="0" shadow="0">
+      <root>
+        <mxCell id="0"/>
+        <mxCell id="1" parent="0"/>
+
+        <mxCell id="title" value="MMIO 译码与外设接口（rtl/dmem.v + rtl/cpu_pipeline_board.v）" style="text;html=1;align=left;verticalAlign=middle;fontSize=16;fontStyle=1;" vertex="1" parent="1">
+          <mxGeometry x="40" y="15" width="640" height="30" as="geometry"/>
+        </mxCell>
+
+        <!-- ==================== 列标题 ==================== -->
+        <mxCell id="hdr_cpu" value="CPU" style="text;html=1;align=center;verticalAlign=middle;fontSize=14;fontStyle=1;fontColor=#666666;" vertex="1" parent="1">
+          <mxGeometry x="40" y="260" width="200" height="25" as="geometry"/>
+        </mxCell>
+        <mxCell id="hdr_dec" value="译码" style="text;html=1;align=center;verticalAlign=middle;fontSize=14;fontStyle=1;fontColor=#666666;" vertex="1" parent="1">
+          <mxGeometry x="340" y="260" width="220" height="25" as="geometry"/>
+        </mxCell>
+        <mxCell id="hdr_wr" value="写寄存器 → 引脚" style="text;html=1;align=center;verticalAlign=middle;fontSize=14;fontStyle=1;fontColor=#666666;" vertex="1" parent="1">
+          <mxGeometry x="660" y="25" width="480" height="25" as="geometry"/>
+        </mxCell>
+        <mxCell id="hdr_rd" value="读外设" style="text;html=1;align=center;verticalAlign=middle;fontSize=14;fontStyle=1;fontColor=#666666;" vertex="1" parent="1">
+          <mxGeometry x="660" y="430" width="210" height="25" as="geometry"/>
+        </mxCell>
+
+        <!-- ==================== CPU 侧 ==================== -->
+        <mxCell id="cpu_port" value="CPU MMIO 端口&#10;&#10;mmio_wr&#10;mmio_addr[31:0]&#10;mmio_wdata[31:0]&#10;mmio_sel[2:0]&#10;mmio_rdata[31:0]" style="rounded=1;whiteSpace=wrap;html=1;fillColor=#dae8fc;strokeColor=#6c8ebf;align=center;" vertex="1" parent="1">
+          <mxGeometry x="40" y="300" width="200" height="190" as="geometry"/>
+        </mxCell>
+
+        <!-- ==================== 地址译码 ==================== -->
+        <mxCell id="decode" value="地址译码&#10;&#10;addr[31:28] == 4'hD&#10;→ MMIO 段（不访问 DMEM）&#10;addr[4:2] 选择外设&#10;写使能 = mmio_wr&#10;写数据 = mmio_wdata" style="rounded=1;whiteSpace=wrap;html=1;fillColor=#fff2cc;strokeColor=#d6b656;" vertex="1" parent="1">
+          <mxGeometry x="340" y="300" width="220" height="190" as="geometry"/>
+        </mxCell>
+
+        <!-- ==================== 写寄存器 ==================== -->
+        <mxCell id="led_reg" value="LED 寄存器 [15:0]&#10;0xD0000000" style="rounded=0;whiteSpace=wrap;html=1;fillColor=#d5e8d4;strokeColor=#82b366;" vertex="1" parent="1">
+          <mxGeometry x="660" y="70" width="210" height="60" as="geometry"/>
+        </mxCell>
+        <mxCell id="seg0_reg" value="seg_data0 [7:0]&#10;0xD0000004" style="rounded=0;whiteSpace=wrap;html=1;fillColor=#d5e8d4;strokeColor=#82b366;" vertex="1" parent="1">
+          <mxGeometry x="660" y="160" width="210" height="60" as="geometry"/>
+        </mxCell>
+        <mxCell id="seg1_reg" value="seg_data1 [7:0]&#10;0xD0000008" style="rounded=0;whiteSpace=wrap;html=1;fillColor=#d5e8d4;strokeColor=#82b366;" vertex="1" parent="1">
+          <mxGeometry x="660" y="250" width="210" height="60" as="geometry"/>
+        </mxCell>
+        <mxCell id="segcs_reg" value="seg_cs [7:0]&#10;0xD000000C" style="rounded=0;whiteSpace=wrap;html=1;fillColor=#d5e8d4;strokeColor=#82b366;" vertex="1" parent="1">
+          <mxGeometry x="660" y="340" width="210" height="60" as="geometry"/>
+        </mxCell>
+
+        <!-- ==================== 引脚 ==================== -->
+        <mxCell id="led_pin" value="led_pin[15:0]" style="rounded=1;whiteSpace=wrap;html=1;fillColor=#f5f5f5;strokeColor=#666666;" vertex="1" parent="1">
+          <mxGeometry x="960" y="75" width="180" height="50" as="geometry"/>
+        </mxCell>
+        <mxCell id="seg0_pin" value="seg_data_0_pin[7:0]" style="rounded=1;whiteSpace=wrap;html=1;fillColor=#f5f5f5;strokeColor=#666666;" vertex="1" parent="1">
+          <mxGeometry x="960" y="165" width="180" height="50" as="geometry"/>
+        </mxCell>
+        <mxCell id="seg1_pin" value="seg_data_1_pin[7:0]" style="rounded=1;whiteSpace=wrap;html=1;fillColor=#f5f5f5;strokeColor=#666666;" vertex="1" parent="1">
+          <mxGeometry x="960" y="255" width="180" height="50" as="geometry"/>
+        </mxCell>
+        <mxCell id="segcs_pin" value="seg_cs_pin[7:0]" style="rounded=1;whiteSpace=wrap;html=1;fillColor=#f5f5f5;strokeColor=#666666;" vertex="1" parent="1">
+          <mxGeometry x="960" y="345" width="180" height="50" as="geometry"/>
+        </mxCell>
+
+        <!-- ==================== 读外设 ==================== -->
+        <mxCell id="dip_in" value="拨码开关&#10;{dip[7:0], sw[7:0]}&#10;0xD0000010" style="rounded=1;whiteSpace=wrap;html=1;fillColor=#e1d5e7;strokeColor=#9673a6;" vertex="1" parent="1">
+          <mxGeometry x="660" y="470" width="210" height="70" as="geometry"/>
+        </mxCell>
+        <mxCell id="btn_in" value="按键 btn[4:0]&#10;0xD0000014" style="rounded=1;whiteSpace=wrap;html=1;fillColor=#e1d5e7;strokeColor=#9673a6;" vertex="1" parent="1">
+          <mxGeometry x="660" y="590" width="210" height="70" as="geometry"/>
+        </mxCell>
+        <mxCell id="read_mux" value="读多路选择&#10;addr[4:2]==4/5" style="rounded=1;whiteSpace=wrap;html=1;fillColor=#ffe6cc;strokeColor=#d79b00;" vertex="1" parent="1">
+          <mxGeometry x="960" y="500" width="180" height="110" as="geometry"/>
+        </mxCell>
+
+        <!-- ==================== 边：写路径 ==================== -->
+        <mxCell id="e_cpu_decode" value="mmio_wr&#10;addr/wdata/sel" style="edgeStyle=orthogonalEdgeStyle;rounded=0;html=1;endArrow=block;endFill=1;exitX=1;exitY=0.4;exitDx=0;exitDy=0;entryX=0;entryY=0.5;entryDx=0;entryDy=0;labelBackgroundColor=#FFFFFF;fontSize=9;" edge="1" source="cpu_port" target="decode" parent="1">
+          <mxGeometry relative="1" as="geometry"/>
+        </mxCell>
+        <mxCell id="e_decode_led" value="" style="edgeStyle=orthogonalEdgeStyle;rounded=0;html=1;endArrow=block;endFill=1;exitX=1;exitY=0.2;exitDx=0;exitDy=0;entryX=0;entryY=0.5;entryDx=0;entryDy=0;" edge="1" source="decode" target="led_reg" parent="1">
+          <mxGeometry relative="1" as="geometry">
+            <Array as="points">
+              <mxPoint x="575" y="338"/>
+              <mxPoint x="575" y="100"/>
+            </Array>
+          </mxGeometry>
+        </mxCell>
+        <mxCell id="e_decode_seg0" value="" style="edgeStyle=orthogonalEdgeStyle;rounded=0;html=1;endArrow=block;endFill=1;exitX=1;exitY=0.4;exitDx=0;exitDy=0;entryX=0;entryY=0.5;entryDx=0;entryDy=0;" edge="1" source="decode" target="seg0_reg" parent="1">
+          <mxGeometry relative="1" as="geometry">
+            <Array as="points">
+              <mxPoint x="600" y="376"/>
+              <mxPoint x="600" y="190"/>
+            </Array>
+          </mxGeometry>
+        </mxCell>
+        <mxCell id="e_decode_seg1" value="" style="edgeStyle=orthogonalEdgeStyle;rounded=0;html=1;endArrow=block;endFill=1;exitX=1;exitY=0.6;exitDx=0;exitDy=0;entryX=0;entryY=0.5;entryDx=0;entryDy=0;" edge="1" source="decode" target="seg1_reg" parent="1">
+          <mxGeometry relative="1" as="geometry">
+            <Array as="points">
+              <mxPoint x="625" y="414"/>
+              <mxPoint x="625" y="280"/>
+            </Array>
+          </mxGeometry>
+        </mxCell>
+        <mxCell id="e_decode_segcs" value="" style="edgeStyle=orthogonalEdgeStyle;rounded=0;html=1;endArrow=block;endFill=1;exitX=1;exitY=0.8;exitDx=0;exitDy=0;entryX=0;entryY=0.5;entryDx=0;entryDy=0;" edge="1" source="decode" target="segcs_reg" parent="1">
+          <mxGeometry relative="1" as="geometry">
+            <Array as="points">
+              <mxPoint x="650" y="452"/>
+              <mxPoint x="650" y="370"/>
+            </Array>
+          </mxGeometry>
+        </mxCell>
+        <mxCell id="e_led_pin" value="" style="edgeStyle=orthogonalEdgeStyle;rounded=0;html=1;endArrow=block;endFill=1;exitX=1;exitY=0.5;exitDx=0;exitDy=0;entryX=0;entryY=0.5;entryDx=0;entryDy=0;labelBackgroundColor=#FFFFFF;fontSize=10;" edge="1" source="led_reg" target="led_pin" parent="1">
+          <mxGeometry relative="1" as="geometry"/>
+        </mxCell>
+        <mxCell id="e_seg0_pin" value="" style="edgeStyle=orthogonalEdgeStyle;rounded=0;html=1;endArrow=block;endFill=1;exitX=1;exitY=0.5;exitDx=0;exitDy=0;entryX=0;entryY=0.5;entryDx=0;entryDy=0;labelBackgroundColor=#FFFFFF;fontSize=10;" edge="1" source="seg0_reg" target="seg0_pin" parent="1">
+          <mxGeometry relative="1" as="geometry"/>
+        </mxCell>
+        <mxCell id="e_seg1_pin" value="" style="edgeStyle=orthogonalEdgeStyle;rounded=0;html=1;endArrow=block;endFill=1;exitX=1;exitY=0.5;exitDx=0;exitDy=0;entryX=0;entryY=0.5;entryDx=0;entryDy=0;labelBackgroundColor=#FFFFFF;fontSize=10;" edge="1" source="seg1_reg" target="seg1_pin" parent="1">
+          <mxGeometry relative="1" as="geometry"/>
+        </mxCell>
+        <mxCell id="e_segcs_pin" value="" style="edgeStyle=orthogonalEdgeStyle;rounded=0;html=1;endArrow=block;endFill=1;exitX=1;exitY=0.5;exitDx=0;exitDy=0;entryX=0;entryY=0.5;entryDx=0;entryDy=0;labelBackgroundColor=#FFFFFF;fontSize=10;" edge="1" source="segcs_reg" target="segcs_pin" parent="1">
+          <mxGeometry relative="1" as="geometry"/>
+        </mxCell>
+
+        <!-- ==================== 边：读路径 ==================== -->
+        <mxCell id="e_dip_mux" value="读数据" style="edgeStyle=orthogonalEdgeStyle;rounded=0;html=1;endArrow=block;endFill=1;exitX=1;exitY=0.5;exitDx=0;exitDy=0;entryX=0;entryY=0.36;entryDx=0;entryDy=0;labelBackgroundColor=#FFFFFF;fontSize=10;" edge="1" source="dip_in" target="read_mux" parent="1">
+          <mxGeometry relative="1" as="geometry"/>
+        </mxCell>
+        <mxCell id="e_btn_mux" value="读数据" style="edgeStyle=orthogonalEdgeStyle;rounded=0;html=1;endArrow=block;endFill=1;exitX=1;exitY=0.5;exitDx=0;exitDy=0;entryX=0;entryY=0.82;entryDx=0;entryDy=0;labelBackgroundColor=#FFFFFF;fontSize=10;" edge="1" source="btn_in" target="read_mux" parent="1">
+          <mxGeometry relative="1" as="geometry"/>
+        </mxCell>
+        <mxCell id="e_decode_mux" value="addr[4:2] 读选择" style="edgeStyle=orthogonalEdgeStyle;rounded=0;html=1;dashed=1;endArrow=block;endFill=1;strokeColor=#b85450;exitX=0.5;exitY=1;exitDx=0;exitDy=0;entryX=0;entryY=0.5;entryDx=0;entryDy=0;labelBackgroundColor=#FFFFFF;fontSize=10;" edge="1" source="decode" target="read_mux" parent="1">
+          <mxGeometry relative="1" as="geometry">
+            <Array as="points">
+              <mxPoint x="450" y="555"/>
+            </Array>
+          </mxGeometry>
+        </mxCell>
+        <mxCell id="e_mux_cpu" value="mmio_rdata[31:0]" style="edgeStyle=orthogonalEdgeStyle;rounded=0;html=1;endArrow=block;endFill=1;exitX=0.5;exitY=1;exitDx=0;exitDy=0;entryX=0.5;entryY=1;entryDx=0;entryDy=0;labelBackgroundColor=#FFFFFF;" edge="1" source="read_mux" target="cpu_port" parent="1">
+          <mxGeometry relative="1" as="geometry">
+            <Array as="points">
+              <mxPoint x="1050" y="790"/>
+              <mxPoint x="140" y="790"/>
+            </Array>
+          </mxGeometry>
+        </mxCell>
+
+        <!-- ==================== 注释 ==================== -->
+        <mxCell id="note_map" value="MMIO 段：addr[31:28] == 4'hD&#10;写：0xD0000000 / 04 / 08 / 0C&#10;读：0xD0000010 / 14&#10;该段不读写 DMEM/BRAM。" style="shape=note;whiteSpace=wrap;html=1;fillColor=#fff2cc;strokeColor=#d6b656;align=left;verticalAlign=top;size=14;fontSize=11;" vertex="1" parent="1">
+          <mxGeometry x="40" y="90" width="275" height="110" as="geometry"/>
+        </mxCell>
+        <mxCell id="note_level" value="LED 高有效；数码管位选、段选均高有效；按键默认低、按下为高。" style="shape=note;whiteSpace=wrap;html=1;fillColor=#fff2cc;strokeColor=#d6b656;align=left;verticalAlign=top;size=14;fontSize=11;" vertex="1" parent="1">
+          <mxGeometry x="420" y="690" width="400" height="60" as="geometry"/>
+        </mxCell>
+      </root>
+    </mxGraphModel>
+  </diagram>
+</mxfile>
