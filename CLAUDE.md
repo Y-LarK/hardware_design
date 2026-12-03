@@ -111,3 +111,4 @@ Windows 使用 `scripts/build.bat`，参数含义相同（如 `scripts\build.bat
 - `design/GIT.md`：分支、提交、推拉及提交内容边界。
 - `design/DESIGN.md`：指令集、数据通路、板级接口和设计决策。
 - `design/DEBUG_LOG.md`：已记录的问题和调试经验。
+- `doc/README.md`：课程资料与 EGO1 官方资料索引。查指令编码、引脚定义、报告格式前先看这里，不要凭记忆猜。
