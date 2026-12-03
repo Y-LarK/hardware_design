@@ -30,8 +30,19 @@
 //   接到数码管/LED 做成可读的 CPI 显示（当前 cpu_pipeline_board 未接，悬空）。
 //   新增端口全部位于端口列表末尾，已有 testbench 按名字连接、省略这些输出
 //   仍然合法，无需改动。
+//
+// 编译期转发开关（DESIGN §5.2「全数据转发」的对照实验）：
+//   FORWARD_EN = 1（默认）：EX 级做 EX/MEM→EX、MEM/WB→EX 两级数据转发，
+//     只对 load-use 停 1 拍，是本设计的正常版本。
+//   FORWARD_EN = 0：关闭全部转发，改为在 ID 级做通用 RAW 检测（raw_stall），
+//     依赖指令原地等待生产者写回寄存器堆，靠 regfile 的同拍写穿透取值。
+//     功能等价、只是更慢，用于量化「转发 vs 纯停顿」的 CPI 差异
+//     （对照 tb 为 sim/tb_perf_nofwd.v）。
+//   默认值必须为 1：所有不传参数的现存 testbench 行为完全不变。
 // ============================================================================
-module cpu_top (
+module cpu_top #(
+    parameter FORWARD_EN = 1        // 1=转发（默认）；0=纯停顿（对照版本）
+) (
     input  wire        clk,
     input  wire        rst_n,
     // ---- 观测端口（仿真/调试用；上板顶层悬空不接） ----
@@ -60,7 +71,7 @@ module cpu_top (
     // ================= 内部连线 =================
     wire [31:0] pc;
     wire [31:0] next_pc;
-    wire        stall;              // 流水线停顿 = load-use | MDU 阻塞
+    wire        stall;              // 流水线停顿 = load-use | store→load | MDU | RAW
     wire        flush;              // IF/ID 冲刷（= 分支冲刷 flush_br）
     wire [31:0] imem_instr;         // IMEM 同步读输出（IF/ID 指令部分）
 
@@ -164,6 +175,9 @@ module cpu_top (
     wire        fwd_a_wb;
     wire        fwd_b_ex;
     wire        fwd_b_wb;
+    wire [31:0] alu_a_fwd;
+    wire [31:0] alu_b_fwd;
+    wire [31:0] store_data_fwd;
     wire [31:0] alu_a_final;
     wire [31:0] alu_b_final;
     wire [31:0] store_data_final;
@@ -174,6 +188,10 @@ module cpu_top (
     wire        idex_is_store;
     wire        id_is_load;
     wire        store_use;
+    // ---- 纯停顿对照版（FORWARD_EN=0）的 ID 级通用 RAW 检测 ----
+    wire        raw1;               // 距离 1：生产者 / ID/EX
+    wire        raw2;               // 距离 2：生产者 / EX/MEM
+    wire        raw_stall;          // 合并后的 RAW 停顿（仅 FORWARD_EN=0 生效）
     // ---- 控制冒险（分支/跳转 EX 级判定 + 冲刷） ----
     wire        br_taken;           // branch_unit 判定：分支条件成立
     wire [31:0] br_target;          // 分支 / B / BL 目标：本条指令 PC + offs<<2
@@ -204,16 +222,25 @@ module cpu_top (
     assign fwd_b_ex = exmem_fwd_ok && (exmem_dest == idex_ra2);
     assign fwd_b_wb = memwb_fwd_ok && (memwb_dest == idex_ra2);
     // ---- 转发后的操作数 ----
-    assign alu_a_final = fwd_a_ex ? exmem_alu_res :
-                         fwd_a_wb ? wb_data        : idex_alu_a;
+    // 先算出「带转发」的候选值，再由编译期常量 FORWARD_EN 二选一：
+    //   FORWARD_EN=1：取转发结果（正常版本）；
+    //   FORWARD_EN=0：直接取 ID 级锁存进 ID/EX 的寄存器值（纯停顿对照版）。
+    // FORWARD_EN 是 parameter，综合时是常量，未选中的支路会被优化掉；
+    // 转发判据（fwd_*）本身仍然保留，不影响可读性也无时序代价。
+    assign alu_a_fwd = fwd_a_ex ? exmem_alu_res :
+                       fwd_a_wb ? wb_data      : idex_alu_a;
     // B 口按 alu_src 分流：alu_src=1 时 B 口装立即数，寄存器源只有一个（A 口），
     // 不需要转发；只有 alu_src=0（B 口读寄存器）才比对 ra2。
-    assign alu_b_final = idex_alu_src ? idex_alu_b :
-                         fwd_b_ex     ? exmem_alu_res :
-                         fwd_b_wb     ? wb_data      : idex_alu_b;
+    assign alu_b_fwd = idex_alu_src ? idex_alu_b :
+                       fwd_b_ex     ? exmem_alu_res :
+                       fwd_b_wb     ? wb_data      : idex_alu_b;
     // 存储数据取 ra2（ST 指令的 rd），同样需要 EX/MEM→MEM、MEM/WB→MEM 两级转发
-    assign store_data_final = fwd_b_ex ? exmem_alu_res :
-                              fwd_b_wb ? wb_data      : idex_store_data;
+    assign store_data_fwd = fwd_b_ex ? exmem_alu_res :
+                            fwd_b_wb ? wb_data      : idex_store_data;
+
+    assign alu_a_final      = FORWARD_EN ? alu_a_fwd      : idex_alu_a;
+    assign alu_b_final      = FORWARD_EN ? alu_b_fwd      : idex_alu_b;
+    assign store_data_final = FORWARD_EN ? store_data_fwd : idex_store_data;
 
     // ---- load-use 停顿检测（检测点在 ID 级） ----
     // 检测点必须提前一拍：当 load 在 ID/EX（EX 级）、依赖指令在 ID 级时停顿。
@@ -248,9 +275,53 @@ module cpu_top (
     assign idex_is_store = idex_valid && idex_mem_wen;
     assign id_is_load    = ifid_valid && id_reg_we && (id_wb_sel == 3'd1);
     assign store_use     = idex_is_store && id_is_load;
+
+    // ---- 纯停顿对照版：ID 级通用 RAW 检测（仅 FORWARD_EN=0 生效） ----
+    // 消费者在 ID 级（IF/ID），生产者按流水距离分两级比较：
+    //   距离 1：ID/EX（下一条就要进 EX 的指令）
+    //   距离 2：EX/MEM
+    // 距离 3（MEM/WB）不必检测：生产者本拍正在写回，regfile.v 的同拍写穿透
+    // （we && wa != 0 && wa == raN 时 rdN = wd）让消费者在 ID 级直接读到新值。
+    // 源寄存器号取控制译码出的 id_ra1/id_ra2，并用 id_ra1_is_source /
+    // id_ra2_is_source 排除「字段不是源」的情形（B/BL 的 offs26 片段、
+    // LD/ADDI 的 rd 字段、JIRL 的 rd 等），既防误停也覆盖 ST 的存储数据源。
+    //
+    // 为什么停 1~2 拍就够（写透传链路）：
+    //   距离 1（生产者在 ID/EX）：本拍 raw1 命中 → 停第 1 拍。下一拍生产者
+    //     进入 EX/MEM，raw2 仍命中（同一 dest）→ 再停第 2 拍。第 3 拍生产者
+    //     进入 MEM/WB 并开始写回，消费者仍在 ID 级读寄存器堆，写穿透把它要的
+    //     值直接送进 id_rd1/id_rd2，随下一沿锁存进 ID/EX，此后不再需要停顿。
+    //   距离 2（生产者在 EX/MEM）：raw2 命中 → 停 1 拍；下一拍生产者在 MEM/WB
+    //     写回，消费者同拍在 ID 级经写穿透取值，进 EX 时操作数已正确。
+    //   若生产者是 load，raw2 仍须命中——此时 EX/MEM 里只有访存地址，真正的
+    //     数据要到 MEM/WB（dmem 同步读结果）才可用，正好被第 3 拍的写穿透接住。
+    //   停顿时拍沿用 load-use 的既有语义：PC/IF/ID 冻结、ID/EX 灌 bubble、
+    //     EX/MEM 与 MEM/WB 继续前进，不新增任何使能逻辑。
+    //
+    // raw_stall 的三个门控（缺一不可）：
+    //   ifid_valid —— IF/ID 是 bubble 时 imem_instr 是残值，不参与依赖判定
+    //     （与 load_use 同口径），避免凭空停顿或误抑制分支重定向；
+    //   !mdu_stall —— 乘除指令驻留 EX 时 ID/EX 只能冻结、绝不能冲刷
+    //     （id_ex_reg 的 flush 优先级高于 en），且 mdu_stall 已冻住前端，
+    //     此时重复检测没有意义；raw1 与 mdu_stall 可能同时成立，必须互斥；
+    //   !redirect  —— 跳转/分支在 EX 级重定向的那一拍，IF/ID 里的指令会被
+    //     flush_br 冲刷。若此时因「它依赖 BL/JIRL 的写回目标」而报 raw_stall，
+    //     会令 flush_br = redirect && !stall 失效，跳转被丢掉。抑制后重定向优先。
+    // 与 load_use 的重叠（load 也是写回指令）只是重复命中，不影响正确性，
+    // load_use 保持原样：它负责把 load 的副本从 ID/EX 灌掉，语义更严格。
+    assign raw1 = idex_valid && idex_reg_we && (idex_dest != 5'd0) &&
+                  ((id_ra1_is_source && (idex_dest == id_ra1)) ||
+                   (id_ra2_is_source && (idex_dest == id_ra2)));
+    assign raw2 = exmem_valid && exmem_reg_we && (exmem_dest != 5'd0) &&
+                  ((id_ra1_is_source && (exmem_dest == id_ra1)) ||
+                   (id_ra2_is_source && (exmem_dest == id_ra2)));
+    assign raw_stall = (!FORWARD_EN) && ifid_valid && !mdu_stall && !redirect &&
+                       (raw1 || raw2);
+
     // 合并停顿：load-use、store→load、MDU 阻塞三者互斥——分别要求 ID/EX 是
     // load、ID/EX 是 store、ID/EX 是乘除指令，一条指令只能是其中一种。
-    assign stall = load_use | store_use | mdu_stall;
+    // raw_stall 仅在纯停顿对照版可能出现（已与 mdu_stall 互斥）。
+    assign stall = load_use | store_use | mdu_stall | raw_stall;
 
     // ================= IF =================
     // next_pc：默认顺序 pc+4；EX 级判定出跳转/成立分支时（flush_br）改为重定向目标。
@@ -317,12 +388,17 @@ module cpu_top (
         //   load-use：ID/EX 里是 load 的副本，必须灌 bubble（flush=load_use），
         //     否则下一拍 load 会在 EX 级重复执行（还可能重复访存/写 MMIO）；
         //     真正的 load 已在同一沿被 EX/MEM 捕获，数据随后由 MEM/WB→EX 转发。
+        //   纯停顿对照版（FORWARD_EN=0）的 raw_stall 与 load_use 完全同路径：
+        //     ID/EX 里是被停顿隔开的生产者（下一拍进 EX/MEM），必须让它前进，
+        //     bubble 占据 ID/EX，消费者在 IF/ID 原地等待，直到生产者写回。
+        //     raw_stall 内部已与 mdu_stall 互斥（乘除驻留时绝不能冲刷）。
         //   MDU 阻塞：乘除指令必须**驻留**在 EX 级等待 done，故 en=~mdu_stall
         //     冻结 ID/EX，绝不能灌 bubble（否则乘除指令被丢掉）；
         //     DONE 拍 mdu_stall 已释放，该指令连同结果一起进入 EX/MEM。
         //   分支冲刷：ID/EX 中是已在 EX 级完成判定的分支，灌 bubble 即可，
         //     BL/JIRL 的写回信息已由 EX/MEM 捕获。
-        .clk(clk), .rst_n(rst_n), .en(~mdu_stall), .flush(load_use | store_use | flush_br),
+        .clk(clk), .rst_n(rst_n), .en(~mdu_stall),
+        .flush(load_use | store_use | flush_br | raw_stall),
         .valid_in(ifid_valid),
         .pc_in(ifid_pc),
         .ra1_in(id_ra1),
