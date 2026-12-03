@@ -8,6 +8,11 @@
 #   ./scripts/sim.sh single tests/hex/test_all.hex   指定 hex
 #   ./scripts/sim.sh wave                  额外生成波形 out/sim/<design>/wave.wdb
 #   ./scripts/sim.sh single wave tests/hex/test_all.hex
+#   ./scripts/sim.sh pipeline tb_pipeline_hazard tests/hex/test_pipe_hazard.hex
+#                                          以 tb_ 开头且 $SIM_DIR/<参数>.v 存在的
+#                                          参数指定 testbench 顶层（位置不限，可
+#                                          与设计名/wave/hex 混用；不指定则用该
+#                                          设计的默认 TOP_TB，默认行为不变）
 #
 # 退出码：0 = PASS，1 = FAIL，2 = UNKNOWN 或工具/编译错误
 #
@@ -24,22 +29,27 @@ ROOT="$(cd "$SCRIPT_DIR/.." && pwd)"
 
 VALID_DESIGNS="pipeline single"
 
-# ---- 解析参数：设计名 / wave 开关 / hex（位置无关）----
+# ---- 解析参数：设计名 / wave 开关 / testbench 顶层 / hex（位置无关）----
 DESIGN="pipeline"
 HEX_ARG=""
 WAVE=0
+TB_ARG=""
 for arg in "$@"; do
     if [ "$arg" = "wave" ]; then
         WAVE=1
     elif printf '%s\n' $VALID_DESIGNS | grep -qx "$arg"; then
         DESIGN="$arg"
+    elif printf '%s' "$arg" | grep -q '^tb_'; then
+        # 以 tb_ 开头的参数暂记为 testbench 名；该设计的 SIM_DIR 要到下面
+        # 的 case 里才确定，存在性校验放在 case 之后统一做（位置不限）。
+        TB_ARG="$arg"
     elif [ -z "$HEX_ARG" ] && { [ -f "$arg" ] || case "$arg" in *.hex|*.mem) true ;; *) false ;; esac; }; then
         # 只有「文件确实存在」或「看起来是 hex 路径」才当程序文件，
         # 否则拼错的参数会被误当成 hex，报出「程序文件不存在」这种误导性错误。
         HEX_ARG="$arg"
     else
         echo "ERROR: 无法识别的参数 '$arg'" >&2
-        echo "       用法：$0 [pipeline|single] [wave] [hex 文件]" >&2
+        echo "       用法：$0 [pipeline|single] [wave] [tb_xxx] [hex 文件]" >&2
         exit 2
     fi
 done
@@ -64,6 +74,16 @@ case "$DESIGN" in
         exit 2
         ;;
 esac
+
+# ---- testbench 覆盖：tb_ 前缀参数 + 该设计 SIM_DIR 下确实存在 <名>.v ----
+if [ -n "$TB_ARG" ]; then
+    if [ -f "$SIM_DIR/$TB_ARG.v" ]; then
+        TOP_TB="$TB_ARG"
+    else
+        echo "ERROR: testbench '$TB_ARG' 不存在：$SIM_DIR/$TB_ARG.v" >&2
+        exit 2
+    fi
+fi
 
 HEX="${HEX_ARG:-$HEX_DEFAULT}"
 HEX="$(cd "$(dirname "$HEX")" && pwd)/$(basename "$HEX")"

@@ -38,6 +38,24 @@ PIPE_ELF := test_pipe_basic.elf
 PIPE_BIN := test_pipe_basic.bin
 PIPE_HEX := ../hex/test_pipe_basic.hex
 
+# ---- 流水线 Step 2 冒险专项（转发 + load-use 停顿），同样独立 ----
+HAZ_SRC := test_pipe_hazard.s
+HAZ_ELF := test_pipe_hazard.elf
+HAZ_BIN := test_pipe_hazard.bin
+HAZ_HEX := ../hex/test_pipe_hazard.hex
+
+# ---- 流水线控制冒险专项（分支/跳转判定 + 冲刷），同样独立 ----
+BR_SRC := test_pipe_branch.s
+BR_ELF := test_pipe_branch.elf
+BR_BIN := test_pipe_branch.bin
+BR_HEX := ../hex/test_pipe_branch.hex
+
+# ---- 流水线乘除单元专项（多周期阻塞 + 结果写回 + 边界），同样独立 ----
+MDU_SRC := test_pipe_mdu.s
+MDU_ELF := test_pipe_mdu.elf
+MDU_BIN := test_pipe_mdu.bin
+MDU_HEX := ../hex/test_pipe_mdu.hex
+
 # 设计 -> 延时轮数
 ifeq ($(DESIGN),single)
 DELAY_COUNT := 31250
@@ -54,7 +72,7 @@ ASFLAGS := --defsym DELAY_COUNT=$(DELAY_COUNT)
 # 用 stamp 文件把 DESIGN 纳入依赖，改设计必然触发重编。
 STAMP := .design-stamp
 
-.PHONY: all disasm hexdump clean test_pipe_basic
+.PHONY: all disasm hexdump clean test_pipe_basic test_pipe_hazard test_pipe_branch test_pipe_mdu
 
 all: $(HEX)
 
@@ -91,9 +109,51 @@ $(PIPE_HEX): $(PIPE_BIN)
 	od -An -tx4 -v -w4 $< | tr -d ' ' > $@
 	@echo "生成 $@ ：$$(wc -l < $@) 条指令"
 
+# 流水线 Step 2 冒险专项：只汇编，不注入 DELAY_COUNT（程序无软件延时循环）
+test_pipe_hazard: $(HAZ_HEX)
+
+$(HAZ_ELF): $(HAZ_SRC)
+	$(AS) -o $@ $<
+
+$(HAZ_BIN): $(HAZ_ELF)
+	$(OBJCOPY) -O binary $< $@
+
+$(HAZ_HEX): $(HAZ_BIN)
+	od -An -tx4 -v -w4 $< | tr -d ' ' > $@
+	@echo "生成 $@ ：$$(wc -l < $@) 条指令"
+
+# 流水线控制冒险专项：只汇编，不注入 DELAY_COUNT（程序无软件延时循环）
+test_pipe_branch: $(BR_HEX)
+
+$(BR_ELF): $(BR_SRC)
+	$(AS) -o $@ $<
+
+$(BR_BIN): $(BR_ELF)
+	$(OBJCOPY) -O binary $< $@
+
+$(BR_HEX): $(BR_BIN)
+	od -An -tx4 -v -w4 $< | tr -d ' ' > $@
+	@echo "生成 $@ ：$$(wc -l < $@) 条指令"
+
+# 流水线乘除专项：只汇编，不注入 DELAY_COUNT（程序无软件延时循环）
+test_pipe_mdu: $(MDU_HEX)
+
+$(MDU_ELF): $(MDU_SRC)
+	$(AS) -o $@ $<
+
+$(MDU_BIN): $(MDU_ELF)
+	$(OBJCOPY) -O binary $< $@
+
+$(MDU_HEX): $(MDU_BIN)
+	od -An -tx4 -v -w4 $< | tr -d ' ' > $@
+	@echo "生成 $@ ：$$(wc -l < $@) 条指令"
+
 hexdump: $(HEX)
 	cat $(HEX)
 
 clean:
 	rm -f $(ELF) $(BIN) $(STAMP)
 	rm -f $(PIPE_ELF) $(PIPE_BIN)
+	rm -f $(HAZ_ELF) $(HAZ_BIN)
+	rm -f $(BR_ELF) $(BR_BIN)
+	rm -f $(MDU_ELF) $(MDU_BIN)

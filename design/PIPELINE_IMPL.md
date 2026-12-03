@@ -321,3 +321,211 @@ Step 1 的 CPU 测试程序只写 MMIO、不访问 DMEM，因此 `sim/tb_pipelin
    Vivado 综合 / 实现确认；行为仿真无法证明推断结果。
 7. **未做 `cpu_pipeline_board.v`**：上板顶层留到后续步骤，当前 `build.tcl`
    的 `pipeline` 顶层 `cpu_pipeline_board` 仍不存在，不能用于综合。
+
+---
+
+## 8. Step 2 实现记录（进行中）
+
+> 本节的实现口径以 `rtl/` 当前代码为准；与 §7 的「Step 1 遗留」对照阅读，
+> 已被本节解决的条目会在末尾标注。错误与踩坑的完整清单见
+> [ERRORS.md](ERRORS.md)。
+
+### 8.1 转发 + load-use 停顿（2026-12-03 完成）
+
+**ID/EX 新增字段**：`ra1`、`ra2`（源寄存器号，数据字段，flush 不清）、
+`alu_src`（B 口是否立即数，控制字段，flush 清 0）。
+
+**转发判据**：
+
+```
+exmem_fwd_ok = exmem_valid && exmem_reg_we && exmem_dest != 0 && exmem_wb_sel != 1
+memwb_fwd_ok = memwb_valid && memwb_reg_we && memwb_dest != 0
+```
+
+- `exmem_fwd_ok` 排除 `wb_sel == 1`（load）：load 数据此时还在 DMEM 同步读的
+  下一拍，EX/MEM 里只有访存地址；
+- 优先级：EX/MEM 命中优先于 MEM/WB（更近的写者胜出）；
+- 转发对象：ALU A 口（`idex_ra1`）、ALU B 口（`idex_ra2`，仅 `alu_src=0`）、
+  存储数据（`idex_ra2`，ST 的 rd）。
+
+**load-use 检测（检测点在 ID 级）**：
+
+```
+idex_is_load   = idex_valid && idex_reg_we && idex_dest != 0 && idex_wb_sel == 1
+id_ra2_is_source = id_mem_wen || (!id_alu_src && !id_jump_no_src)
+load_use = idex_is_load && ifid_valid &&
+           ((id_ra1_is_source && idex_dest == id_ra1) ||
+            (id_ra2_is_source && idex_dest == id_ra2))
+```
+
+检测点必须是「load 在 ID/EX、依赖者在 IF/ID」。晚一拍（load 在 EX/MEM 才检测）
+会让依赖指令已在 EX 执行并被 EX/MEM 捕获错误结果，同时从 IF/ID 重复执行
+（见 ERRORS.md E25）。
+
+**停顿拍的流水使能**：
+
+| 级 | en | flush | 说明 |
+| --- | --- | --- | --- |
+| PC | `~stall` | — | 冻结 |
+| IF/ID | `~stall` | `flush_br` | 冻结 |
+| ID/EX | `1'b1` | `stall \| flush_br` | 灌 bubble |
+| EX/MEM | `1'b1` | `1'b0` | 继续前进 |
+| MEM/WB | `1'b1` | `1'b0` | 继续前进 |
+
+若 ID/EX 在停顿时冻结而非灌 bubble，load 的副本会留在 EX 级被重复执行；
+若 EX/MEM 被冻结，load 永远到不了 MEM/WB，依赖指令等不到转发（死锁）。
+
+**IMEM 输出冻结**：`imem` 新增读使能 `en`，接 `~stall`。
+`instr_r` 本身就是 IF/ID 的指令寄存器，停顿拍若仍按 `addr=pc` 重新采样，
+输出会从 `I(P-4)` 变成 `I(P)`，与冻结的 `IF/ID.pc`（仍是 `P-4`）错位，
+依赖指令被整条跳过（见 ERRORS.md E26）。正常流动时 `en` 恒 1，时序不变。
+
+### 8.2 验收记录
+
+命令与结果（Vivado Simulator v2023.2，2026-12-03）：
+
+| 命令 | 结果 |
+| --- | --- |
+| `./scripts/sim.sh pipeline` | PASS（Step 1 基线无回归） |
+| `./scripts/sim.sh pipeline tb_pipeline_hazard tests/hex/test_pipe_hazard.hex` | PASS（13 笔逐笔一致） |
+| `./scripts/sim.sh single tests/hex/test_all.hex` | PASS（单周期无影响） |
+
+`test_pipe_hazard.s` 覆盖：EX/MEM→EX 相邻转发、MEM/WB→EX（含 `rd==r0` 排除）、
+链式 RAW、load-use 停顿、load→store 数据转发、EX/MEM 与 MEM/WB 同时命中时的
+优先级（期望 300，写反则得 200）。该程序经**单周期版跑同一 hex 交叉验证**
+（归档版输出 13 笔完全一致），确认期望值本身正确。
+
+### 8.3 本步新增的命令行能力
+
+`scripts/sim.sh` 支持以 `tb_` 开头的参数选择 testbench 顶层
+（文件须存在于该设计的 `sim` 目录）：
+
+```
+./scripts/sim.sh pipeline tb_pipeline_hazard tests/hex/test_pipe_hazard.hex
+```
+
+不指定时仍用各设计的默认 `TOP_TB`，默认行为不变。
+
+### 8.4 分支与跳转（2026-12-03 完成）
+
+**基线方案**：分支在 EX 级判定，静态预测「不跳转」，预测错（实际跳转）
+时冲刷 IF/ID 与 ID/EX，代价 2 拍（DESIGN §3.4）。
+
+**立即数**：`imm_ext` 新增两种选择，供 ID 级算好偏移、随 ID/EX 传到 EX：
+
+| imm_sel | 含义 | 位拼接 |
+| --- | --- | --- |
+| 4 | offs16<<2（分支 / JIRL） | `{{14{instr[25]}}, instr[25:10], 2'b00}` |
+| 5 | offs26<<2（B / BL） | `{{4{instr[25]}}, instr[9:0], instr[25:10], 2'b00}` |
+
+I26 的 26 位偏移**分两段存放** `{instr[9:0], instr[25:10]}`，符号位 `instr[25]`，
+绝不能写成连续 `instr[25:0]`（ERRORS.md E09）。
+
+**目标计算**：
+```
+br_target   = idex_pc + idex_imm       // 分支 / B / BL：基线是**本条指令 PC**，不是 PC+4
+jirl_target = alu_a_final + idex_imm   // JIRL：rj（已转发）+ offs16<<2
+redirect_pc = (jump_op == 3) ? jirl_target : br_target
+```
+
+**冲刷**：
+```
+jump_now   = (idex_jump_op != 0)
+branch_now = (idex_branch_op != 0) && br_taken
+redirect   = idex_valid && (jump_now || branch_now)
+flush_br   = redirect && !stall
+next_pc    = flush_br ? redirect_pc : pc + 4
+u_if_id : .en(~stall), .flush(flush_br)
+u_id_ex : .en(1'b1),   .flush(stall | flush_br)
+```
+
+判定时 IF/ID 里是分支后第 1 条、pc 指向第 2 条；`flush_br` 同时丢弃这两条。
+ID/EX 里保存的分支本身已完成判定，BL/JIRL 的写回信息由 EX/MEM 捕获，
+灌 bubble 不会丢结果。`branch_op`/`jump_op` 属控制字段，bubble 时清 0，
+不会把空泡误判为跳转。
+
+**操作数与链接写**：分支比较用转发后的 `alu_a_final`（rj）与 `alu_b_final`（rd）；
+BL/JIRL 的链接写走 `wb_sel=4`（`memwb_pc + 4`，完整 32 位地址），
+后续指令读 r1/rd 时由 MEM/WB→EX 转发拿到。
+
+**load-use 判定收紧**（消除 B/BL 误停）：
+```
+id_jump_no_src  = (id_jump_op != 0)                            // B/BL/JIRL 都不把 ra2 当源
+id_ra1_is_source = !(id_jump_op == 1 || id_jump_op == 2)       // B/BL 不读 rj
+id_ra2_is_source = id_mem_wen || (!id_alu_src && !id_jump_no_src)
+```
+
+**验收**：`tb_pipeline_branch` 20 笔逐笔一致，覆盖 6 条条件分支 taken/not-taken、
+B 正负偏移、BL/JIRL 链接、分支紧邻生产者（转发）、分支+load-use、5 次循环。
+该程序经**单周期版跑同一 hex 交叉验证**，20 笔完全相同。
+
+### 8.5 多周期 MDU（2026-12-03 完成）
+
+**单元**：`rtl/mdu.v`，接口与 DESIGN §3.6 对齐：
+
+| 信号 | 方向 | 说明 |
+| --- | --- | --- |
+| `start` | in | 发起脉冲，只在 IDLE 被接受 |
+| `op[2:0]` | in | 000=MUL.W 001=MULH 010=DIV 011=MOD |
+| `is_signed` | in | MULH / DIV / MOD 的符号选择 |
+| `a/b[31:0]` | in | 被乘数/被除数、乘数/除数 |
+| `busy` | out | 运算中；**DONE 拍为 0** |
+| `done` | out | 单拍脉冲，与 `result` 同拍 |
+| `result[31:0]` | out | MUL.W 取积低 32；MULH 取积高 32；DIV 取商；MOD 取余 |
+
+**时序**：乘法 2 拍（MUL→DONE）；除法 35 拍（SETUP→32×ITER→FIX→DONE）。
+除法为「取绝对值 → 32 拍 restoring → 符号修正」，向零截断；
+除 0 返回商 `0xFFFFFFFF`、余数 `a`；`-2^31 / -1` 由算法自然得到 `0x80000000`、余数 0。
+
+**op 映射**（`control` 编码 ≠ `mdu` 编码，不可直连）：
+
+| 指令 | `mul_op`/`div_op` | mdu `op` | `is_signed` |
+| --- | --- | --- | --- |
+| MUL.W | 0 | 000 | 1（忽略） |
+| MULH.W / MULH.WU | 1 / 2 | 001 | 1 / 0 |
+| DIV.W / DIV.WU | 0 / 1 | 010 | 1 / 0 |
+| MOD.W / MOD.WU | 2 / 3 | 011 | 1 / 0 |
+
+**阻塞式停顿**（DESIGN §3.6 第一档）：
+
+```
+mdu_req   = idex_valid && (idex_mul_valid || idex_div_valid)
+mdu_go    = mdu_req && !mdu_busy && !mdu_done      // start 单拍脉冲
+mdu_stall = mdu_req && !mdu_done                   // 发起拍 + busy 拍；DONE 拍释放
+stall     = load_use | mdu_stall
+```
+
+**注意**：阻塞窗口必须包含「发起拍」（此时 `busy` 尚未拉高），
+不能写成 `busy | done`，否则乘除指令会提前离开 EX（ERRORS.md E28）。
+
+| 级 | en | flush |
+| --- | --- | --- |
+| PC | `~stall` | — |
+| IF/ID | `~stall` | `flush_br` |
+| ID/EX | `~mdu_stall` | `load_use \| flush_br` |
+| EX/MEM | `1'b1` | `mdu_stall` |
+| MEM/WB | `1'b1` | `1'b0` |
+
+- MDU 阻塞时 ID/EX **冻结**（乘除指令驻留 EX），与 load-use 的「灌 bubble」不同；
+- EX/MEM 在 `mdu_stall` 期间冲刷（丢弃 busy 期间的垃圾 ALU 结果），
+  DONE 拍 `mdu_stall=0` 放行，`alu_res_in = mdu_done ? mdu_result : ex_alu_res`；
+- 写回复用 `wb_sel=2/3` → `memwb_alu_res` 的既有路径，无需改动。
+
+**验收**：
+- `tb_mdu` 单元测试 24 个向量 + 1 项握手检查全部 OK；
+- `tb_pipeline_mdu` 23 笔逐笔一致（7 条乘除指令，含除 0、`-2^31/-1`、
+  背靠背乘除、结果紧邻使用、乘除+访存）；
+- 该程序经**单周期版跑同一 hex 交叉验证**，23 笔完全相同。
+
+### 8.6 遗留（截至 8.5 完成时）
+
+1. **store→load 同地址相邻**：无内存 RAW 转发/停顿。相邻 `st`→`ld` 访问同一
+   地址时，同步读与同步写落在同一沿，非阻塞赋值下读到旧值。
+   测试程序用占位指令规避。是否补「store-to-load 转发」待评估。
+2. **综合与 BRAM 推断**：仍未验证（原 §7.6 保留）。
+3. **`cpu_pipeline_board.v`**：仍未创建（原 §7.7 保留）。
+4. **分支预测优化**：当前为静态「不跳转」；BHT/BTB 属可选加分项。
+5. **乘法时序风险**：32×32 单拍组合乘法在 100 MHz 下是长路径，需综合报告确认；
+   若不收敛可把 MUL 拆成两级（接口多 1 拍）。
+6. **测试程序的停机**：`test_pipe_mdu` 已加自跳停机；其余测试靠「等待窗口
+   小于 IMEM 回绕点」规避，后续宜统一加停机（ERRORS.md E29）。

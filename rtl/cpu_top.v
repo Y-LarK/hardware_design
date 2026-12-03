@@ -8,10 +8,15 @@
 //   MEM : dmem.v（同步读，读数据在 MEM 级末有效）-> EX/MEM
 //   WB  : 写回寄存器堆 <- MEM/WB
 //
-// Step 1 范围（明确不做）：
-//   - 无转发、无停顿、无冲刷：stall/flush 恒 0
-//   - 分支/跳转/MUL/DIV 可译码但不保证正确；PC 每拍 +4
-//   - MDU 未例化，wb_sel=2/3 暂按 ALU 结果处理（测试程序不包含乘除）
+// Step 2（本文件现状）：
+//   - EX 级实现 EX/MEM→EX、MEM/WB→EX 数据转发（ALU A/B 口与存储数据）；
+//   - load-use 冒险检测：ID/EX 为 load 且 ID 级（IF/ID）依赖其 dest 时停 1 拍；
+//   - 停顿只冻结 PC 与 IF/ID；ID/EX 灌 bubble，EX/MEM、MEM/WB 继续前进；
+//   - 分支/跳转在 EX 级判定（branch_unit）：命中时冲刷 IF/ID 与 ID/EX、
+//     next_pc 重定向到目标地址（flush_br）。
+//   - 乘除在 EX 级发起 MDU（mdu.v），按 DESIGN §3.6 阻塞式停顿：发起拍至
+//     busy 拍冻结 PC/IF/ID 与 ID/EX、冲刷 EX/MEM；DONE 拍把 mdu_result 连同
+//     乘除指令的控制捕获进 EX/MEM，写回经 wb_sel=2/3 的默认分支完成。
 //
 // 关键时序（P0，见 design/PIPELINE_IMPL.md）：
 //   pc 与 imem 输出寄存器同沿更新；IF/ID 只再寄存一拍 PC，不寄存 instr。
@@ -37,8 +42,8 @@ module cpu_top (
     // ================= 内部连线 =================
     wire [31:0] pc;
     wire [31:0] next_pc;
-    wire        stall;              // Step 1 恒 0，预留
-    wire        flush;              // Step 1 恒 0，预留
+    wire        stall;              // 流水线停顿 = load-use | MDU 阻塞
+    wire        flush;              // IF/ID 冲刷（= 分支冲刷 flush_br）
     wire [31:0] imem_instr;         // IMEM 同步读输出（IF/ID 指令部分）
 
     // ---- IF/ID ----
@@ -64,10 +69,18 @@ module cpu_top (
     wire [4:0]  id_shamt;
     wire [31:0] id_alu_b;
     wire [4:0]  id_dest;
+    // ID 级 load-use 收紧判定用的跳转类型（见下方冒险检测）
+    wire        id_jump_no_src;
 
     // ---- ID/EX ----
     wire        idex_valid;
     wire [31:0] idex_pc;
+    wire [4:0]  idex_ra1;
+    wire [4:0]  idex_ra2;
+    wire [31:0] idex_imm;       // 扩展后的立即数（分支/JIRL 在 EX 级算跳转目标）
+    wire [2:0]  idex_branch_op; // 分支类型：0=无 1=BEQ 2=BNE 3=BLT 4=BGE 5=BLTU 6=BGEU
+    wire [1:0]  idex_jump_op;   // 跳转类型：0=无 1=B 2=BL 3=JIRL
+    wire        idex_alu_src;
     wire [31:0] idex_alu_a;
     wire [31:0] idex_alu_b;
     wire [31:0] idex_store_data;
@@ -78,9 +91,24 @@ module cpu_top (
     wire        idex_mem_wen;
     wire [2:0]  idex_mem_sel;
     wire [2:0]  idex_wb_sel;
+    wire        idex_mul_valid;  // 乘除控制（控制字段，见 pipeline_regs.v）
+    wire        idex_div_valid;
+    wire [1:0]  idex_mul_op;
+    wire [1:0]  idex_div_op;
 
     // ---- EX ----
     wire [31:0] ex_alu_res;
+
+    // ---- MDU（多周期乘除，DESIGN §3.6 阻塞式） ----
+    reg  [2:0]  mdu_op;        // control 编码映射到 mdu 的 op 编码（组合）
+    reg         mdu_is_signed; // 对应 mdu 的 is_signed（组合）
+    wire        mdu_busy;      // 运算中（DONE 拍为 0）
+    wire        mdu_done;      // 单拍完成脉冲，与 mdu_result 同拍有效
+    wire [31:0] mdu_result;
+    wire        mdu_req;       // ID/EX 中是一条乘除指令
+    wire        mdu_go;        // 发起脉冲：只在 MDU 处于 IDLE 的那一拍为高
+    wire        mdu_stall;     // 乘除阻塞：冻结 PC/IF/ID 与 ID/EX
+    wire [31:0] ex_result;     // 进 EX/MEM 的结果：DONE 拍取 MDU 结果
 
     // ---- EX/MEM ----
     wire        exmem_valid;
@@ -110,12 +138,94 @@ module cpu_top (
     wire [31:0] wb_data;
     wire        mem_wen_eff;
 
-    // ================= Step 1 预留控制 =================
-    assign stall = 1'b0;
-    assign flush = 1'b0;
+    // ---- EX 级转发与 load-use 停顿（Step 2） ----
+    // 转发操作数与停顿检测的中间结果
+    wire        exmem_fwd_ok;
+    wire        memwb_fwd_ok;
+    wire        fwd_a_ex;
+    wire        fwd_a_wb;
+    wire        fwd_b_ex;
+    wire        fwd_b_wb;
+    wire [31:0] alu_a_final;
+    wire [31:0] alu_b_final;
+    wire [31:0] store_data_final;
+    wire        idex_is_load;
+    wire        id_ra2_is_source;
+    wire        id_ra1_is_source;
+    wire        load_use;
+    // ---- 控制冒险（分支/跳转 EX 级判定 + 冲刷） ----
+    wire        br_taken;           // branch_unit 判定：分支条件成立
+    wire [31:0] br_target;          // 分支 / B / BL 目标：本条指令 PC + offs<<2
+    wire [31:0] jirl_target;        // JIRL 目标：rj + offs16<<2
+    wire        jump_now;           // 当前 EX 级指令是无条件跳转（B/BL/JIRL）
+    wire        branch_now;         // 当前 EX 级指令是条件分支且条件成立
+    wire        redirect;           // 需要改 PC：EX 级发生跳转/成立分支
+    wire [31:0] redirect_pc;        // 重定向目标地址
+    wire        flush_br;           // 分支冲刷：清 IF/ID、ID/EX 并改 PC
+
+    // ================= EX 级转发与 load-use 停顿（Step 2） =================
+    // flush 本步起由分支冲刷驱动（flush_br），见下方「控制冒险」段。
+    assign flush = flush_br;
+
+    // ---- 转发判据 ----
+    // 优先级：EX/MEM 距 EX 更近（上一条指令，恰好是最新写入者），必须优先于
+    // MEM/WB；否则当同一寄存器在两级同时有效时（如两次连续写同一寄存器），
+    // 会把旧值转发出去。EX/MEM 命中则直接采纳，MEM/WB 只在 EX/MEM 未命中时兜底。
+    // exmem_fwd_ok 排除 wb_sel==3'd1（load）：load 的数据此时还在 DMEM 同步读的
+    // 下一拍里，EX/MEM 里只有访存地址，拿 alu_res 当数据转发是错的。距离 1 的
+    // load-use 由 ID 级停顿挡下（load 根本到不了 EX/MEM 与依赖指令同处一级）；
+    // 距离 2 的依赖（load 在 EX/MEM、依赖指令在 EX 级）由 MEM/WB→EX 转发兜底，
+    // 该排除保证 EX/MEM 不会以地址冒充数据抢占 MEM/WB 的转发优先级。
+    assign exmem_fwd_ok = exmem_valid && exmem_reg_we && (exmem_dest != 5'd0) && (exmem_wb_sel != 3'd1);
+    assign memwb_fwd_ok = memwb_valid && memwb_reg_we && (memwb_dest != 5'd0);
+    assign fwd_a_ex = exmem_fwd_ok && (exmem_dest == idex_ra1);
+    assign fwd_a_wb = memwb_fwd_ok && (memwb_dest == idex_ra1);
+    assign fwd_b_ex = exmem_fwd_ok && (exmem_dest == idex_ra2);
+    assign fwd_b_wb = memwb_fwd_ok && (memwb_dest == idex_ra2);
+    // ---- 转发后的操作数 ----
+    assign alu_a_final = fwd_a_ex ? exmem_alu_res :
+                         fwd_a_wb ? wb_data        : idex_alu_a;
+    // B 口按 alu_src 分流：alu_src=1 时 B 口装立即数，寄存器源只有一个（A 口），
+    // 不需要转发；只有 alu_src=0（B 口读寄存器）才比对 ra2。
+    assign alu_b_final = idex_alu_src ? idex_alu_b :
+                         fwd_b_ex     ? exmem_alu_res :
+                         fwd_b_wb     ? wb_data      : idex_alu_b;
+    // 存储数据取 ra2（ST 指令的 rd），同样需要 EX/MEM→MEM、MEM/WB→MEM 两级转发
+    assign store_data_final = fwd_b_ex ? exmem_alu_res :
+                              fwd_b_wb ? wb_data      : idex_store_data;
+
+    // ---- load-use 停顿检测（检测点在 ID 级） ----
+    // 检测点必须提前一拍：当 load 在 ID/EX（EX 级）、依赖指令在 ID 级时停顿。
+    // 若等 load 到 EX/MEM 才检测（依赖指令已在 EX 级），后果是：
+    //   1) 依赖指令本拍已在 EX 级用旧操作数执行，ALU 出错；
+    //   2) 同一沿 EX/MEM 会把这条错误结果捕获进 MEM 级，写回类指令写回错值；
+    //   3) IF/ID 冻结使该指令下一拍从 ID 级重复执行一次。
+    // 在 ID 级停住，依赖指令既不执行也不进 EX/MEM，一次停顿即可。
+    // 依赖指令的源寄存器号 = ID 级组合译码输出 id_ra1/id_ra2（由 imem_instr
+    // 译码，正好是 IF/ID 里那条指令），源类型判断用 id_mem_wen / id_alu_src。
+    assign idex_is_load = idex_valid && idex_reg_we && (idex_dest != 5'd0) && (idex_wb_sel == 3'd1);
+    // ID 级指令是否把 ra1 / ra2 当作寄存器源读（收紧判定，消除 B/BL 的误停）：
+    //   B/BL：ra1/ra2 字段都是 offs26 的组成部分，不读任何寄存器；
+    //   JIRL：读 rj（ra1），rd 字段是写回目的，ra2 不是源；
+    //   3R 算术 / 寄存器移位 / 分支：读 rj（ra1）与 rk/rd（ra2，alu_src=0）；
+    //   ST.*：读 rd 作为存储数据（mem_wen=1，B 口虽装立即数，store_data 仍是寄存器源）
+    //   LD/ADDI/LU12I 等：ra2 字段是目的寄存器 rd，不是源，不能据此判依赖
+    assign id_jump_no_src  = (id_jump_op != 2'd0);                          // B/BL/JIRL 都不把 ra2 当源
+    assign id_ra1_is_source = !(id_jump_op == 2'd1 || id_jump_op == 2'd2);  // B/BL 不读 rj
+    assign id_ra2_is_source = id_mem_wen || (!id_alu_src && !id_jump_no_src);
+    assign load_use = idex_is_load && ifid_valid &&
+                      ((id_ra1_is_source && (idex_dest == id_ra1)) ||
+                       (id_ra2_is_source && (idex_dest == id_ra2)));
+    // 合并停顿：load-use 与 MDU 阻塞不会同拍——前者要求 ID/EX 是 load，
+    // 后者要求 ID/EX 是乘除指令，一条指令只能是其中一种。
+    assign stall = load_use | mdu_stall;
 
     // ================= IF =================
-    assign next_pc = pc + 32'd4;    // Step 1：顺序 +4，不处理分支/跳转
+    // next_pc：默认顺序 pc+4；EX 级判定出跳转/成立分支时（flush_br）改为重定向目标。
+    // 冲刷与停顿不会同拍发生：停顿拍 load 在 ID/EX，其 branch_op/jump_op 均为
+    // 控制字段且已被清 0（bubble），不会触发 redirect；反之 redirect 拍 ID/EX
+    // 在前进，stall=0。保险起见 flush_br 仍与 !stall 相与。
+    assign next_pc = flush_br ? redirect_pc : pc + 32'd4;
 
     pc u_pc (
         .clk(clk), .rst_n(rst_n), .en(~stall),
@@ -123,13 +233,18 @@ module cpu_top (
     );
 
     imem u_imem (
-        .clk(clk), .rst_n(rst_n),
+        .clk(clk), .rst_n(rst_n), .en(~stall),
         .addr(pc[11:2]), .instr(imem_instr)
     );
+    // en=~stall：停顿拍必须同时冻结 IMEM 输出寄存器。instr_r 本身就是
+    // IF/ID 的指令寄存器，若停顿拍仍采样 addr=pc，输出会从 I(P-4) 变成
+    // I(P)，与冻结的 IF/ID.pc（仍是 P-4）错位，被停顿的依赖指令会被跳过。
 
-    // IF/ID：只存 PC 与有效位；指令由 imem 输出寄存器直接提供
+    // IF/ID：只存 PC 与有效位；指令由 imem 输出寄存器直接提供。
+    // load-use 停顿只冻结 PC 与 IF/ID，让后面的指令原位等待。
+    // flush_br（分支冲刷）：把 IF/ID 灌成 bubble（valid=0）。
     if_id_reg u_if_id (
-        .clk(clk), .rst_n(rst_n), .en(~stall), .flush(flush),
+        .clk(clk), .rst_n(rst_n), .en(~stall), .flush(flush_br),
         .pc_in(pc), .valid_in(1'b1),
         .pc_out(ifid_pc), .valid_out(ifid_valid)
     );
@@ -166,14 +281,33 @@ module cpu_top (
     assign id_dest   = (id_jump_op == 2'd2) ? 5'd1 : imem_instr[4:0];
 
     id_ex_reg u_id_ex (
-        .clk(clk), .rst_n(rst_n), .en(~stall), .flush(flush),
+        // 三种停顿语义不同，不能混用：
+        //   load-use：ID/EX 里是 load 的副本，必须灌 bubble（flush=load_use），
+        //     否则下一拍 load 会在 EX 级重复执行（还可能重复访存/写 MMIO）；
+        //     真正的 load 已在同一沿被 EX/MEM 捕获，数据随后由 MEM/WB→EX 转发。
+        //   MDU 阻塞：乘除指令必须**驻留**在 EX 级等待 done，故 en=~mdu_stall
+        //     冻结 ID/EX，绝不能灌 bubble（否则乘除指令被丢掉）；
+        //     DONE 拍 mdu_stall 已释放，该指令连同结果一起进入 EX/MEM。
+        //   分支冲刷：ID/EX 中是已在 EX 级完成判定的分支，灌 bubble 即可，
+        //     BL/JIRL 的写回信息已由 EX/MEM 捕获。
+        .clk(clk), .rst_n(rst_n), .en(~mdu_stall), .flush(load_use | flush_br),
         .valid_in(ifid_valid),
         .pc_in(ifid_pc),
+        .ra1_in(id_ra1),
+        .ra2_in(id_ra2),
+        .imm_in(id_imm),
+        .branch_op_in(id_branch_op),
+        .jump_op_in(id_jump_op),
+        .alu_src_in(id_alu_src),
         .alu_a_in(id_rd1),
         .alu_b_in(id_alu_b),
         .store_data_in(id_rd2),
         .shamt_in(id_shamt),
         .alu_op_in(id_alu_op),
+        .mul_valid_in(id_mul_valid),
+        .div_valid_in(id_div_valid),
+        .mul_op_in(id_mul_op),
+        .div_op_in(id_div_op),
         .dest_in(id_dest),
         .reg_we_in(id_reg_we),
         .mem_wen_in(id_mem_wen),
@@ -181,11 +315,21 @@ module cpu_top (
         .wb_sel_in(id_wb_sel),
         .valid_out(idex_valid),
         .pc_out(idex_pc),
+        .ra1_out(idex_ra1),
+        .ra2_out(idex_ra2),
+        .imm_out(idex_imm),
+        .branch_op_out(idex_branch_op),
+        .jump_op_out(idex_jump_op),
+        .alu_src_out(idex_alu_src),
         .alu_a_out(idex_alu_a),
         .alu_b_out(idex_alu_b),
         .store_data_out(idex_store_data),
         .shamt_out(idex_shamt),
         .alu_op_out(idex_alu_op),
+        .mul_valid_out(idex_mul_valid),
+        .div_valid_out(idex_div_valid),
+        .mul_op_out(idex_mul_op),
+        .div_op_out(idex_div_op),
         .dest_out(idex_dest),
         .reg_we_out(idex_reg_we),
         .mem_wen_out(idex_mem_wen),
@@ -195,16 +339,112 @@ module cpu_top (
 
     // ================= EX =================
     alu u_alu (
-        .a(idex_alu_a), .b(idex_alu_b), .pc(idex_pc),
+        .a(alu_a_final), .b(alu_b_final), .pc(idex_pc),
         .shamt(idex_shamt), .alu_op(idex_alu_op),
         .result(ex_alu_res)
     );
 
+    // ================= EX：MDU（多周期乘除，DESIGN §3.6 阻塞式） =================
+    // control 的编码与 mdu 的 op/is_signed 不同，必须按表映射（不能直连）：
+    //   指令      mul_op/div_op   mdu op   is_signed
+    //   MUL.W          0            000        1（mdu 对 000 忽略）
+    //   MULH.W         1            001        1
+    //   MULH.WU        2            001        0
+    //   DIV.W          0            010        1
+    //   DIV.WU         1            010        0
+    //   MOD.W          2            011        1
+    //   MOD.WU         3            011        0
+    // 组合实现并先给默认值，避免综合出锁存器。
+    always @(*) begin
+        mdu_op        = 3'd0;
+        mdu_is_signed = 1'b0;
+        if (idex_mul_valid) begin
+            case (idex_mul_op)
+                2'd0: begin mdu_op = 3'd0; mdu_is_signed = 1'b1; end  // MUL.W
+                2'd1: begin mdu_op = 3'd1; mdu_is_signed = 1'b1; end  // MULH.W
+                2'd2: begin mdu_op = 3'd1; mdu_is_signed = 1'b0; end  // MULH.WU
+                default: begin mdu_op = 3'd0; mdu_is_signed = 1'b0; end
+            endcase
+        end else if (idex_div_valid) begin
+            case (idex_div_op)
+                2'd0: begin mdu_op = 3'd2; mdu_is_signed = 1'b1; end  // DIV.W
+                2'd1: begin mdu_op = 3'd2; mdu_is_signed = 1'b0; end  // DIV.WU
+                2'd2: begin mdu_op = 3'd3; mdu_is_signed = 1'b1; end  // MOD.W
+                2'd3: begin mdu_op = 3'd3; mdu_is_signed = 1'b0; end  // MOD.WU
+                default: begin mdu_op = 3'd0; mdu_is_signed = 1'b0; end
+            endcase
+        end
+    end
+
+    // ---- 握手 ----
+    // req：ID/EX 中驻留的是一条乘除指令。阻塞期间 ID/EX 被冻结，req 持续为高。
+    // go ：start 只在 MDU 处于 IDLE 的那一拍有效。下一拍 busy=1 自动拉低，
+    //      天然是单拍脉冲；DONE 拍 done=1 同样拉低，不会重复发起。
+    // stall：发起拍 + busy 拍冻结 ID/EX，让乘除指令驻留在 EX 级；DONE 拍必须
+    //      释放，否则这一拍无法把 mdu_result 连同该指令的 valid/dest/wb_sel
+    //      一起捕获进 EX/MEM（任务书写的 busy|done 在发起拍 busy 尚为 0，
+    //      会漏冻一拍导致乘除指令提前离开 EX，故这里改为 req && !done）。
+    assign mdu_req   = idex_valid && (idex_mul_valid || idex_div_valid);
+    assign mdu_go    = mdu_req && !mdu_busy && !mdu_done;
+    assign mdu_stall = mdu_req && !mdu_done;
+
+    // 乘除是 3R 指令（alu_src=0），B 口即转发后的 rk；A 口即转发后的 rj。
+    // start 与 busy 单周期响应：本拍给 start，下一拍 busy 拉高。
+    mdu u_mdu (
+        .clk(clk), .rst_n(rst_n),
+        .start(mdu_go), .op(mdu_op), .is_signed(mdu_is_signed),
+        .a(alu_a_final), .b(alu_b_final),
+        .busy(mdu_busy), .done(mdu_done), .result(mdu_result)
+    );
+
+    // DONE 拍把 MDU 结果当作 ALU 结果送进 EX/MEM；其余拍仍取 ALU 结果。
+    assign ex_result = mdu_done ? mdu_result : ex_alu_res;
+
+    // ================= EX：分支判定与跳转重定向（Step 2 控制冒险） =================
+    // 操作数取转发后的 alu_a_final / alu_b_final：
+    //   分支的 alu_src=0，B 口装 rd2 寄存器值（alu_b_final 即转发后的 rd），
+    //   A 口即转发后的 rj。EX/MEM→EX、MEM/WB→EX 转发覆盖「分支依赖紧邻写回」。
+    branch_unit u_branch (
+        .a(alu_a_final), .b(alu_b_final), .branch_op(idex_branch_op), .taken(br_taken)
+    );
+
+    // 目标计算：
+    //   分支 / B / BL：基线是**本条指令的 PC**（LA32R 与 MIPS 差异，DESIGN §3.2），
+    //     idex_pc 保存的就是分支指令自身地址，不能加 4。
+    //   JIRL：目标 = rj（已转发）+ sext(offs16)<<2（offs16<<2 已在 imm_ext 完成）。
+    assign br_target   = idex_pc + idex_imm;
+    assign jirl_target = alu_a_final + idex_imm;
+
+    assign jump_now   = (idex_jump_op != 2'd0);                    // B/BL/JIRL 无条件跳
+    assign branch_now = (idex_branch_op != 3'd0) && br_taken;      // 条件分支且成立
+    assign redirect   = idex_valid && (jump_now || branch_now);
+    // B/BL/JIRL 的目标形式相同（都是 offs<<2），JIRL 用 rj 基线，B/BL 用 PC 基线：
+    assign redirect_pc = (idex_jump_op == 2'd3) ? jirl_target : br_target;
+
+    // 冲刷窗口：分支在 EX 级判定时，IF/ID 里是分支后的第 1 条指令、pc 已指向
+    // 第 2 条。flush_br 一个信号完成三件事：
+    //   1) IF/ID 灌 bubble（第 1 条无效）；
+    //   2) next_pc 改为 redirect_pc（不再取第 2 条）；
+    //   3) ID/EX 灌 bubble（虽然 ID/EX 里保存的是分支本身，但它已经在 EX 级
+    //      完成判定，BL/JIRL 的写回信息已由 EX/MEM 捕获，灌 bubble 不会丢结果）。
+    // 停顿拍不会同时发生 redirect（bubble 的 branch_op/jump_op 已被清 0），
+    // 与 !stall 相与是双保险。
+    assign flush_br = redirect && !stall;
+
+    // EX/MEM 与 MEM/WB 的 en 恒为 1（继续前进），flush 只接 MDU 阻塞：
+    //   - load-use 停顿拍：EX/MEM 绝不能冻结也不能冲刷——load 的地址/控制就在
+    //     这一沿被捕获进 EX/MEM（ID/EX 灌的是副本 bubble），下一拍 DMEM 数据
+    //     才能进 MEM/WB 并由 MEM/WB→EX 转发给被停顿的依赖指令。
+    //   - MDU 发起拍与 busy 拍（mdu_stall=1）：EX 级 ALU 结果是垃圾，且 ID/EX
+    //     中是乘除指令的副本，必须向 EX/MEM 灌 bubble，防止垃圾结果进 MEM
+    //     级写内存/写 MMIO，也防止同一乘除指令被重复捕获。
+    //   - DONE 拍（mdu_stall 已释放）：不能冲刷，这一拍要把 mdu_result 作为
+    //     ALU 结果、连同 ID/EX 中该乘除指令的 valid/dest/wb_sel 捕获进 EX/MEM。
     ex_mem_reg u_ex_mem (
-        .clk(clk), .rst_n(rst_n), .en(~stall), .flush(flush),
+        .clk(clk), .rst_n(rst_n), .en(1'b1), .flush(mdu_stall),
         .valid_in(idex_valid),
-        .alu_res_in(ex_alu_res),
-        .store_data_in(idex_store_data),
+        .alu_res_in(ex_result),
+        .store_data_in(store_data_final),
         .pc_in(idex_pc),
         .dest_in(idex_dest),
         .reg_we_in(idex_reg_we),
@@ -243,7 +483,7 @@ module cpu_top (
     );
 
     mem_wb_reg u_mem_wb (
-        .clk(clk), .rst_n(rst_n), .en(~stall), .flush(flush),
+        .clk(clk), .rst_n(rst_n), .en(1'b1), .flush(1'b0),
         .valid_in(exmem_valid),
         .alu_res_in(exmem_alu_res),
         .mem_rdata_in(dmem_rdata),
@@ -261,7 +501,9 @@ module cpu_top (
     );
 
     // ================= WB =================
-    // 写回数据源：0=ALU 1=DMEM 4=PC+4；2/3（MDU）Step 1 未实现
+    // 写回数据源：0=ALU 1=DMEM 4=PC+4；2=MUL 3=DIV/MOD。
+    // 乘除结果不走单独通路：DONE 拍把 mdu_result 送进 EX/MEM 的 alu_res，
+    // 因此 wb_sel=2/3 落到 default 分支取 memwb_alu_res 即正确。
     reg [31:0] wb_data_r;
     always @(*) begin
         case (memwb_wb_sel)

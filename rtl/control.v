@@ -159,19 +159,26 @@ module control (
         endcase
 
         // ---------- 2RI16 / I26：分支与跳转 ----------
+        // 这些指令的 alu_src 保持默认 0（ALU B 口装 rd2 寄存器值）：
+        //   - 分支（BEQ 等）的 ALU 结果无关紧要，rd2 留在 B 口供 EX 级 branch_unit 比对；
+        //   - B/BL/JIRL 的 ALU 结果也不用，imm 只是在 EX 级用于计算跳转目标
+        //     （br_target = pc + offs<<2 / jirl_target = rj + offs16<<2），
+        //     不会进 ALU。B/BL/JIRL 的 alu_op 保持 0（ADD）也无副作用：EX/MEM
+        //     捕获的 alu_res 对非写回类指令无影响；BL/JIRL 写回用 wb_sel=4（PC+4）。
+        // imm_sel：2RI16 用 offs16<<2（3'd4），I26 用 offs26<<2（3'd5）。
         case (instr[31:26])
             6'h13: begin // JIRL rd,rj,offs16：rd=PC+4，跳 rj + sext(offs16)<<2
-                reg_we=1'b1; wb_sel=3'd4; jump_op=2'd3; end
+                reg_we=1'b1; wb_sel=3'd4; jump_op=2'd3; imm_sel=3'd4; end
             6'h14: begin // B offs26：PC = PC + sext(offs26)<<2
-                jump_op=2'd1; end
+                jump_op=2'd1; imm_sel=3'd5; end
             6'h15: begin // BL offs26：PC+4 写 r1（返回地址），PC = PC + sext(offs26)<<2
-                reg_we=1'b1; wb_sel=3'd4; jump_op=2'd2; end
-            6'h16: branch_op = 3'd1; // BEQ rj,rd,offs16：rj==rd 跳转
-            6'h17: branch_op = 3'd2; // BNE
-            6'h18: branch_op = 3'd3; // BLT（有符号）
-            6'h19: branch_op = 3'd4; // BGE（有符号）
-            6'h1A: branch_op = 3'd5; // BLTU（无符号）
-            6'h1B: branch_op = 3'd6; // BGEU（无符号）
+                reg_we=1'b1; wb_sel=3'd4; jump_op=2'd2; imm_sel=3'd5; end
+            6'h16: begin branch_op = 3'd1; imm_sel=3'd4; end // BEQ rj,rd,offs16：rj==rd 跳转
+            6'h17: begin branch_op = 3'd2; imm_sel=3'd4; end // BNE
+            6'h18: begin branch_op = 3'd3; imm_sel=3'd4; end // BLT（有符号）
+            6'h19: begin branch_op = 3'd4; imm_sel=3'd4; end // BGE（有符号）
+            6'h1A: begin branch_op = 3'd5; imm_sel=3'd4; end // BLTU（无符号）
+            6'h1B: begin branch_op = 3'd6; imm_sel=3'd4; end // BGEU（无符号）
             default: ;
         endcase
     end
