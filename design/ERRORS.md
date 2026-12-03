@@ -552,3 +552,35 @@ _halt:
 3. 见 `MISMATCH=0 但 FAIL` 时，先看笔数与最后几笔的内容，不要先怀疑数据通路。
 
 > 出处：2026-12-03 Step 2 MDU 测试；修复随 `test_pipe_mdu.s` 的停机提交
+
+### E30 store→load 同地址相邻读到旧值（全指令回归才暴露）`[实测]`
+
+**现象**：流水线跑 `test_all`（46 条全指令）在组 6 项 1 失败，错误码 `0x0601`。
+组 6 第一条就是 `st.w $s2,$t8,0` 紧接 `ld.w $sp,$t8,0` 同地址。
+
+**根因**：DMEM 的同步读在 EX→MEM 沿采样（地址来自 EX 级），而前一条 store
+的同步写恰好落在同一个沿（store 此时在 MEM 级）。Verilog 非阻塞赋值下，
+读拿到的是写入前的旧值——即缺少「内存 RAW（store-to-load）」处理。
+此前 hazard / branch / mdu 三份专项测试都用占位指令回避了相邻 `st`→`ld`，
+因此全部通过；只有全指令程序覆盖到了这个组合。
+
+**修复**：在 ID 级检测「EX 级是 store、ID 级是 load」时停顿 1 拍，
+不比较地址（保守策略，相邻访存对很少，1 拍代价可接受）：
+```verilog
+assign idex_is_store = idex_valid && idex_mem_wen;
+assign id_is_load    = ifid_valid && id_reg_we && (id_wb_sel == 3'd1);
+assign store_use     = idex_is_store && id_is_load;
+assign stall         = load_use | store_use | mdu_stall;
+```
+停顿语义与 load-use 相同：load 留在 ID 级、ID/EX 灌 bubble；下一拍 store
+已进入 MEM/WB（写已生效），load 再进 EX，同步读即可采到新值。
+修复后 `test_all` PASS（LED 全亮 + 数码管 88888888）。
+
+**教训**：
+1. **专项测试用占位回避的边缘情况，必须由真实程序的全指令回归兜底**；
+   分项测试全绿不等于处理器正确。
+2. 上板前必须跑一遍全指令程序，不能只凭模块级/专项测试下结论。
+3. 存储器同步读写的同沿冲突是 FPGA 实现的典型坑，设计阶段就应列出
+   「写后读同一地址」的处理策略。
+
+> 出处：2026-12-03 上板前全指令回归；修复随 `cpu_top.v` 的 store-use 停顿提交

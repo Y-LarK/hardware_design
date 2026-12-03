@@ -153,6 +153,9 @@ module cpu_top (
     wire        id_ra2_is_source;
     wire        id_ra1_is_source;
     wire        load_use;
+    wire        idex_is_store;
+    wire        id_is_load;
+    wire        store_use;
     // ---- 控制冒险（分支/跳转 EX 级判定 + 冲刷） ----
     wire        br_taken;           // branch_unit 判定：分支条件成立
     wire [31:0] br_target;          // 分支 / B / BL 目标：本条指令 PC + offs<<2
@@ -216,9 +219,20 @@ module cpu_top (
     assign load_use = idex_is_load && ifid_valid &&
                       ((id_ra1_is_source && (idex_dest == id_ra1)) ||
                        (id_ra2_is_source && (idex_dest == id_ra2)));
-    // 合并停顿：load-use 与 MDU 阻塞不会同拍——前者要求 ID/EX 是 load，
-    // 后者要求 ID/EX 是乘除指令，一条指令只能是其中一种。
-    assign stall = load_use | mdu_stall;
+    // ---- store→load 同拍冲突（内存 RAW） ----
+    // DMEM 是同步读：load 在 EX 级送地址，数据在 EX→MEM 沿采出；而前一条
+    // store 的写恰好也落在同一个沿（store 此时在 MEM 级）。非阻塞赋值下
+    // load 读到的是写入前的旧值。这里按保守策略处理：只要「EX 级是 store、
+    // ID 级是 load」就停顿 1 拍，不比较地址（比较地址要等 EX 级算出，
+    // 会引入新的组合路径；相邻访存对在程序中很少，1 拍代价可接受）。
+    // 停顿拍与 load-use 同类：load 留在 ID 级，ID/EX 灌 bubble；
+    // 下一拍 store 已进入 MEM/WB（写已生效），load 再进 EX 即可读到新值。
+    assign idex_is_store = idex_valid && idex_mem_wen;
+    assign id_is_load    = ifid_valid && id_reg_we && (id_wb_sel == 3'd1);
+    assign store_use     = idex_is_store && id_is_load;
+    // 合并停顿：load-use、store→load、MDU 阻塞三者互斥——分别要求 ID/EX 是
+    // load、ID/EX 是 store、ID/EX 是乘除指令，一条指令只能是其中一种。
+    assign stall = load_use | store_use | mdu_stall;
 
     // ================= IF =================
     // next_pc：默认顺序 pc+4；EX 级判定出跳转/成立分支时（flush_br）改为重定向目标。
@@ -290,7 +304,7 @@ module cpu_top (
         //     DONE 拍 mdu_stall 已释放，该指令连同结果一起进入 EX/MEM。
         //   分支冲刷：ID/EX 中是已在 EX 级完成判定的分支，灌 bubble 即可，
         //     BL/JIRL 的写回信息已由 EX/MEM 捕获。
-        .clk(clk), .rst_n(rst_n), .en(~mdu_stall), .flush(load_use | flush_br),
+        .clk(clk), .rst_n(rst_n), .en(~mdu_stall), .flush(load_use | store_use | flush_br),
         .valid_in(ifid_valid),
         .pc_in(ifid_pc),
         .ra1_in(id_ra1),

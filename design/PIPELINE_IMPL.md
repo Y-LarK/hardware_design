@@ -519,13 +519,17 @@ stall     = load_use | mdu_stall
 
 ### 8.6 遗留（截至 8.5 完成时）
 
-1. **store→load 同地址相邻**：无内存 RAW 转发/停顿。相邻 `st`→`ld` 访问同一
-   地址时，同步读与同步写落在同一沿，非阻塞赋值下读到旧值。
-   测试程序用占位指令规避。是否补「store-to-load 转发」待评估。
-2. **综合与 BRAM 推断**：仍未验证（原 §7.6 保留）。
-3. **`cpu_pipeline_board.v`**：仍未创建（原 §7.7 保留）。
+1. ~~**store→load 同地址相邻**~~：已在 2026-12-03 上板前全指令回归中修复——
+   ID 级检测「EX 级是 store、ID 级是 load」时停顿 1 拍（不比较地址），
+   语义同 load-use（ERRORS.md E30）。修复后 `test_all` 全指令 PASS。
+2. **综合与 BRAM 推断**：已创建 `cpu_pipeline_board.v` 与流水线时钟约束，
+   综合结果待本轮构建确认（IMEM 1×BRAM36、DMEM 2×BRAM36、100 MHz WNS）。
+3. **`cpu_pipeline_board.v`**：2026-12-03 已创建，默认 100 MHz 直连；
+   若时序不收敛，改 `CLK_DIV` 降频并在 `rtl/pipeline/constraints/clk.xdc`
+   补 generated clock 约束。
 4. **分支预测优化**：当前为静态「不跳转」；BHT/BTB 属可选加分项。
 5. **乘法时序风险**：32×32 单拍组合乘法在 100 MHz 下是长路径，需综合报告确认；
    若不收敛可把 MUL 拆成两级（接口多 1 拍）。
-6. **测试程序的停机**：`test_pipe_mdu` 已加自跳停机；其余测试靠「等待窗口
-   小于 IMEM 回绕点」规避，后续宜统一加停机（ERRORS.md E29）。
+6. **测试程序的停机**：`test_pipe_mdu` 已加自跳停机；`sim/tb_pipeline_all.v`
+   （全指令回归）用缩短的 `DELAY_COUNT` 验证。后续宜统一给所有测试加停机
+   （ERRORS.md E29）。
